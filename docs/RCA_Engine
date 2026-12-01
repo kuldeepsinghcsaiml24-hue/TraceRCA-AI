@@ -1,0 +1,537 @@
+TraceRCA AI - RCA Engine
+1. Overview
+TraceRCA AI is a distributed observability and root cause analysis (RCA) engine. It ingests OpenTelemetry traces, logs and metrics, correlates incidents across microservices, ranks likely root causes, and presents evidence-backed diagnoses. The RCA engine identifies the service most likely responsible for an incident, explains why, lists supporting and contradicting evidence, and reports when evidence is insufficient.
+Scope: root-cause analysis only. Auto-healing is a later phase and is not implemented here.
+1.1 Existing architecture
+Layer
+Technology
+Frontend
+Next.js
+Backend
+FastAPI
+Telemetry
+OpenTelemetry traces, logs, metrics (OTLP)
+Relational storage
+PostgreSQL (SQLAlchemy AsyncSession, Alembic migrations)
+Cache
+Redis
+Service topology
+Neo4j
+Validation / config
+Pydantic, Pydantic Settings
+Tests
+pytest
+Workers
+No dedicated RCA worker identified yet
+1.2 Project boundaries
+1.  Reuse the existing ingestion pipeline, normalization, correlation, anomaly and topology components.
+2.  Do not rebuild the microservice testbed or the Part 1 observability foundation.
+3.  No auto-healing, new databases or unnecessary infrastructure.
+4.  A high score or a correlation never counts as proof of a root cause.
+5.  Preserve existing and uncommitted repository changes.
+6.  Implement incrementally, test after each change, and document every completed milestone.
+2. Design principles
+Six principles govern every RCA decision: evidence comes first, ranking is explainable, and the engine never claims more certainty than the data supports.
+#
+Principle
+Meaning
+1
+Evidence first
+Every diagnosis is backed by retrieved telemetry or topology. Observed facts, inferred hypotheses and verified root causes stay distinct.
+2
+Explainable ranking
+Each candidate states why it was selected, its supporting and contradicting evidence, missing sources, score breakdown and limitations.
+3
+Insufficient evidence is valid
+The engine does not force a diagnosis when evidence cannot separate hypotheses.
+4
+Correlation is not causation
+Shared trace IDs, nearby timestamps and dependency edges support an investigation but prove nothing alone.
+5
+Graph RAG supports, not decides
+Graph RAG organizes context and explains; it never establishes causation or replaces ranking logic.
+6
+Reproducible evaluation
+Controlled faults with independently recorded ground truth; labels never leak into inference.
+Terminology
+• Observed fact: present directly in telemetry, logs, metrics, correlations or topology.
+• Inferred hypothesis: a possible explanation derived from observed facts.
+• Verified root cause: independently confirmed, for example through controlled fault injection.
+3. Components and pipeline
+The RCA engine reuses existing modules wherever possible; only the RCA API, persistent run history and a worker remain unidentified.
+3.1 Component reuse map
+Component
+Location
+Planned use
+App setup
+backend/app/main.py
+Existing FastAPI app and lifecycle
+Telemetry API
+backend/app/api/routes/telemetry.py
+Existing ingestion endpoints
+Telemetry persistence
+backend/app/telemetry/service.py
+Existing ingestion and persistence
+DB models / sessions
+backend/app/db/models.py, database.py
+Retrieve persisted events; async sessions
+Normalized telemetry
+telemetry/normalized.py, normalizers.py
+Common event representation
+Correlation
+telemetry/correlation.py, correlation_service.py
+correlate_events()
+Anomalies
+telemetry/anomaly.py, anomaly_detector.py, anomaly_service.py
+Investigation signals
+Topology
+telemetry/topology.py, topology_builder.py, topology_service.py
+Neo4j service graph
+Topology analysis
+telemetry/topology_analysis.py
+Upstream / downstream traversal (added in D2.3)
+Temporal analysis
+telemetry/temporal_analysis.py
+Event timeline and service roles (added in D2.4)
+Dashboard routes
+backend/app/api/routes/dashboard.py
+Reuse without disrupting current changes
+Incident models
+telemetry/incident.py
+IncidentContext, IncidentEvidence
+Evidence retrieval
+telemetry/evidence_retrieval.py
+Bounded telemetry retrieval
+Evidence service
+telemetry/incident_evidence_service.py
+build_incident_evidence()
+RCA API / worker
+Not identified
+Design after contract approval
+Paths come from earlier inspection. A component not found must not be assumed absent from the whole repository; re-inspect before replacing.
+3.2 Processing pipeline
+1.  Telemetry ingestion
+2.  Incident identification and context validation
+3.  Investigation time window
+4.  Bounded telemetry retrieval (PostgreSQL)
+5.  Normalization and evidence selection
+6.  Correlation of traces, logs and metrics
+7.  Topology retrieval (Neo4j)
+8.  Anomaly signals
+9.  Candidate generation
+10.  Temporal and topology analysis
+11.  Candidate ranking
+12.  Supporting and contradicting evidence evaluation
+13.  Confidence and completeness assessment
+14.  Evidence-grounded explanation (Graph RAG where justified)
+15.  RCA result
+16.  API and dashboard
+17.  Controlled-fault validation
+Implementation order may vary where dependencies require, but evidence-first rules always apply. Telemetry is persisted before it is selected for investigation.
+4. Data contracts
+Four contracts carry an investigation from incident definition to ranked hypotheses. IncidentContext, IncidentEvidence, RCAResult and RCACandidate are implemented; field changes need separate review.
+4.1 IncidentContext (implemented)
+Defines the incident under investigation, not the full result. It is a Pydantic investigation context; no incident table or lifecycle persistence is assumed.
+Field
+Description
+incident_id
+UUID, generated by default
+service_name
+Service under investigation
+start_time, end_time
+Investigation window
+anomaly
+Optional existing Anomaly
+Validation (8 incident-model tests passing: 4 original, 4 new):
+Rejected input
+Reason
+start_time == end_time
+Zero-length window
+start_time > end_time
+Reversed window
+Naive timestamps
+Timezone required
+Whitespace-only service_name
+Invalid service
+The window never silently expands to include unrelated events.
+4.2 IncidentEvidence (implemented, extended in D2.3)
+Field
+Description
+incident
+The IncidentContext
+telemetry_events
+Normalized events (bounded, deterministically ordered)
+correlations
+CorrelationResult objects
+topology
+TopologyResponse, or None when unavailable
+upstream_dependencies
+Services the incident service depends on
+downstream_impact
+Services that may be affected
+evidence_status
+AVAILABLE, PARTIAL or NONE
+unavailable_sources
+Sources that failed (for example "topology")
+Evidence status
+Meaning
+AVAILABLE
+Evidence retrieved successfully and useful evidence is available
+PARTIAL
+Some evidence retrieved, but one or more expected sources failed or were unavailable
+NONE
+No usable evidence retrieved
+Example: telemetry present but topology unavailable gives PARTIAL, not AVAILABLE. No correlations, or an empty topology, do not by themselves mean retrieval failed.
+Correlation types are trace_id, span_id and service_time; strengths are VERY_STRONG, STRONG and MEDIUM. Strengths describe rule quality, not the probability of causation.
+Planned metadata: sources queried, sources with usable evidence, failed sources, window coverage, event counts, and absent versus inaccessible evidence.
+4.3 RCAResult (implemented)
+The outcome of one RCA execution, kept separate from IncidentContext because an incident can be analyzed again as more evidence arrives.
+Field
+Purpose
+incident_id
+Incident context being analyzed
+evidence_status
+AVAILABLE, PARTIAL or NONE
+candidates
+Ordered root-cause hypotheses
+investigation_status
+CANDIDATES_FOUND, INSUFFICIENT_EVIDENCE or NO_CANDIDATES
+limitations
+Missing evidence, uncertainty and method limitations
+• investigation_status describes an analysis result, not the incident lifecycle. An inconclusive analysis never resolves or closes an incident.
+• The engine currently uses INSUFFICIENT_EVIDENCE both when no telemetry exists and when telemetry does not justify a candidate. Execution failures are handled separately by the API.
+• Analysis-run IDs and persistent run history are deferred. Do not rename or add statuses without an approved compatibility change.
+4.4 RCACandidate (implemented)
+Each candidate is a hypothesis, not a verified root cause.
+Field
+Purpose
+candidate_id
+Identifier for the candidate
+service_name
+Candidate service
+hypothesis
+Human-readable possible explanation
+ranking_score
+Heuristic score from 0 to 100, not a probability
+score_breakdown
+Component scores used in ranking
+supporting_evidence_ids
+References supporting the hypothesis
+contradictory_evidence_ids
+References that weaken the hypothesis
+limitations
+Candidate-specific caveats
+verification_status
+HYPOTHESIS, VERIFIED or REJECTED
+The current contract and validation tests remain authoritative. Fields such as an explicit rank number need separate review.
+5. Topology, lifecycle, Graph RAG and API
+5.1 Topology semantics
+The Neo4j graph stores Service A -[:DEPENDS_ON]-> Service B, meaning A depends on B.
+Analysis
+Function
+Direction followed
+Upstream dependencies
+get_upstream_dependencies()
+Outgoing edges from the incident service
+Downstream impact
+get_downstream_impact()
+Incoming edges, reversed
+Example: with checkout → payment → database, a failure in payment potentially impacts checkout, and database is a dependency to investigate. Dependencies and downstream services are leads, not confirmed faults.
+5.2 Incident and analysis lifecycle
+Incident state and analysis-run state are separate; one incident may have many analysis runs. The incident lifecycle below is proposed and not implemented.
+State
+Meaning
+OPEN
+Incident identified, not under active investigation
+INVESTIGATING
+Evidence collection or analysis in progress
+DIAGNOSED
+An RCA result exists; the cause is not necessarily verified
+INSUFFICIENT_EVIDENCE
+Analysis completed without enough evidence
+RESOLVED
+Resolved by operational verification or an external decision
+CLOSED
+Formally closed
+Proposed path: OPEN, INVESTIGATING, then DIAGNOSED or INSUFFICIENT_EVIDENCE, then RESOLVED, then CLOSED. Transition rules still need approval.
+An analysis run validates the context, collects telemetry, correlation, anomaly and topology evidence, assesses completeness, generates and ranks candidates, explains them, and returns a ranked, insufficient-evidence or failed outcome. A run never resolves or closes an incident.
+These failure modes stay distinct: no relevant telemetry; a source returned no data; a source was unavailable; retrieval failed; evidence does not separate candidates; analysis succeeded with a defensible ranking.
+5.3 Graph RAG
+Graph RAG may retrieve service and dependency context, organize evidence references, explain rankings, and highlight gaps and contradictions. It must not establish causation, replace ranking logic, or present unsupported claims as fact. No new vector database or external model is added unless the architecture demonstrably needs it. Finalize it only after the contracts and ranking interfaces are stable.
+5.4 API and workers
+Existing routes cover health, telemetry and dashboard. RCA endpoints must follow existing conventions, and existing routes must be inspected before any are added. The API validates and serializes; an RCA analysis service owns the logic and is testable independently. A worker or queue is added only if the workload justifies it, through a clearly defined boundary.
+6. Evaluation with controlled faults
+A credible RCA demonstration needs controlled faults with independently recorded ground truth, not just successful ingestion or a plausible explanation. The existing microservice testbed is reused.
+6.1 Procedure
+1.  Start the existing infrastructure and microservice testbed.
+2.  Generate normal traffic and capture a baseline.
+3.  Inject a controlled fault, such as a latency spike or HTTP 500 response.
+4.  Record the fault type, affected service and injection time independently.
+5.  Capture the resulting traces, logs and metrics.
+6.  Run the RCA investigation.
+7.  Compare the ranking with the recorded ground truth and inspect whether the cited evidence supports it.
+8.  Repeat the experiment to check consistency.
+6.2 Measurements
+Metric
+What it checks
+Top-1 accuracy
+Known faulty component is ranked first
+Top-k accuracy
+Known faulty component is among the first k candidates
+Evidence traceability
+Candidate claims reference real source evidence
+Evidence consistency
+Explanation matches supporting and contradictory evidence
+Insufficient-evidence behavior
+System avoids unsupported claims when evidence is inadequate
+Repeatability
+Repeated experiments give consistent, defensible results
+Ground-truth labels stay separate from inference inputs to avoid leakage.
+6.3 Completion vocabulary
+Level
+Meaning
+Planned
+Designed only
+Implemented
+Code exists
+Tested
+Automated tests pass
+Verified against a known fault
+Correct diagnosis on a controlled fault
+Passing unit tests does not prove the engine finds real root causes.
+7. Roadmap and current status
+The plan has 10 milestones and 76 steps; D2.1 to D2.4 are implemented and tested, and D2.5 is next with its design pending approval.
+Milestone
+Name
+Steps
+Primary outcome
+Status
+D2.1
+RCA Backend Foundation
+7
+Finalized contracts, service boundaries, RCA foundation
+Implemented and tested
+D2.2
+Incident and Event Correlation
+8
+Relevant events grouped and related to an investigation
+Rules documented; reuses existing correlation
+D2.3
+Service Dependency Graph Integration
+7
+Relevant service dependencies available to RCA
+Implemented and tested
+D2.4
+Temporal Analysis
+7
+Event ordering and temporal relationships analyzed
+Implemented and tested
+D2.5
+Causal Inference and Root-Cause Ranking
+10
+Candidate hypotheses generated and ranked
+Design pending approval
+D2.6
+Evidence and Confidence Scoring
+8
+Transparent score breakdowns and evidence limitations
+Not started
+D2.7
+Graph RAG and Explanations
+8
+Evidence-grounded diagnostic explanations
+Not started
+D2.8
+RCA API and Worker Orchestration
+7
+Investigation execution and API integration
+Not started
+D2.9
+RCA Dashboard Integration
+7
+RCA results shown in the dashboard
+Not started
+D2.10
+End-to-End Validation and Documentation
+7
+Controlled-fault evaluation, regression tests, final docs
+Not started
+
+Total
+76
+
+
+No milestone has yet been verified against a known injected fault. Controlled-fault end-to-end diagnosis is planned for D2.10.
+Required final demonstration
+1.  Start the existing TraceRCA infrastructure, backend and microservice testbed.
+2.  Generate normal requests and verify telemetry is ingested.
+3.  Introduce a controlled failure (latency spike or HTTP 500).
+4.  Verify traces, logs and metrics reach the ingestion pipeline.
+5.  Identify the relevant incident and execute the RCA workflow.
+6.  Show the incident timeline and service dependency context.
+7.  Show ranked root-cause candidates with supporting evidence and confidence.
+8.  Compare the diagnosis against the known injected fault.
+9.  Show the result in the dashboard and record the test outcome.
+8. Milestone records (D2.1 to D2.4)
+The full regression suite stood at 202 passing tests (6 warnings) at the D2.4 closeout.
+8.1 D2.1 — RCA Backend Foundation
+Evidence retrieval service. Accepts an IncidentContext and an existing AsyncSession.
+1.  Query telemetry for the incident's service within its window.
+2.  Use trace IDs from those results to fetch related events from other services, within the same window.
+3.  Apply a configurable event limit and deterministic ordering (timestamp, then event ID).
+4.  Normalize with normalize_event().
+5.  Correlate with correlate_events().
+6.  Retrieve topology when available; an empty topology is not a retrieval failure.
+7.  Return IncidentEvidence with an honest status.
+Evidence integration (incident_evidence_service.py) combines bounded PostgreSQL retrieval, normalization, correlation and Neo4j topology, and reports unavailable sources explicitly. Run with python -m pytest tests/test_incident_evidence_service.py -q.
+Test scenario
+Expected
+Telemetry and topology available
+Evidence assembled
+Neo4j fails
+Telemetry preserved; status PARTIAL
+Both sources fail
+Both recorded in unavailable_sources
+8.2 D2.2 — Incident and Event Correlation (rules)
+D2.2 reuses IncidentContext, retrieve_telemetry_events() and correlate_events(); there is no duplicate correlation engine.
+#
+Rule
+Required behavior
+1
+Service scope
+Identify the initially affected service
+2
+Time window
+Include only events within the specified start and end
+3
+Error signals
+Use error traces, relevant logs and detected anomalies
+4
+Correlation
+Prefer shared trace/span IDs over weaker time-based links
+5
+Cross-service evidence
+Include related services supported by telemetry or topology, without labelling them faulty
+6
+Separation
+Do not merge incidents solely because events are close in time
+7
+Missing data
+Preserve limitations; report insufficient evidence when needed
+8
+Determinism
+Same evidence gives the same result regardless of input order
+Acceptance criteria: a known failure yields a coherent incident with related telemetry; unrelated incidents are not merged; missing identifiers are handled safely; correlations are relationships, not proof of causation.
+8.3 D2.3 — Service Dependency Graph Integration
+Status: implemented and tested; live incident-specific retrieval verified against the current Neo4j graph.
+Component
+Responsibility
+topology_service.py
+get_incident_topology(service_name) retrieves the incident-specific subgraph from Neo4j
+topology_analysis.py
+Computes upstream dependencies and downstream impact
+incident.py
+Incident context and evidence models
+incident_evidence_service.py
+Combines telemetry, correlations, topology and dependency analysis
+Behavior of get_incident_topology(): starts at the incident service; returns related services up to 2 hops, capped at 100 services; returns edges only between selected services; returns an empty topology if the service is absent; rejects empty or whitespace names; reports an uninitialized Neo4j driver. Traversal uses a default depth of 2, a configurable positive max_depth, cycle protection and deterministic order (depth, then service name). If topology retrieval fails, "topology" is added to unavailable_sources and telemetry evidence is kept.
+Scenario
+Expected
+Incident service exists
+Relevant topology retrieved
+Incident service absent
+Empty or unavailable reported honestly
+Upstream / downstream dependency exists
+Identified with correct direction
+Nearby timestamps, no edge
+No dependency invented
+Neo4j unavailable
+Telemetry preserved; topology unavailable
+Multi-hop graph
+Bounded traversal, direction preserved
+Verification: focused D2.3 suite 25 passed; live retrieval for order-service returned 3 services and 2 edges.
+Limitations: the live graph had only 5 services and 3 edges, so large-graph behavior (over 100 eligible services) is untested. The service cap and depth limit bound the subgraph but do not strictly bound Neo4j query work. Dependencies are leads, not proof.
+8.4 D2.4 — Temporal Analysis
+Status: implemented and automated regression-tested.
+• Deterministic chronological event ordering.
+• Event classification relative to the anomaly timestamp (before, at, after).
+• Timezone-aware timestamp validation for normalized telemetry and anomalies.
+• Service roles linking temporal evidence to topology: INCIDENT_SERVICE, UPSTREAM_DEPENDENCY, DOWNSTREAM_SERVICE, OTHER, and UNKNOWN when topology is unavailable.
+• Integration with incident evidence and the RCA engine.
+• Retrieval tests for both incident-window boundaries and the total event limit.
+• Explicit limitations: temporal order is not proof of causation, and the earliest event is not assumed to be the cause.
+Verification: focused D2.4 integration suite 53 passed; full suite 202 passed, 6 warnings; git diff --check found no whitespace errors (Git reported LF/CRLF warnings on two existing modified files).
+Limitation: automated tests do not establish correct diagnosis for every real-world fault. Controlled-fault validation remains a separate task.
+9. Next milestone: D2.5 Causal Inference and Root-Cause Ranking
+D2.5 builds a component that generates root-cause hypotheses from existing incident evidence, weighs supporting and contradictory evidence, and ranks candidates with a documented method. Status: design pending approval, 10 steps, building on D2.1 to D2.4. It must not claim scientific causal proof; it uses correlation, heuristics and temporal precedence, and says so.
+9.1 Implementation checklist
+Step
+Task
+Deliverable
+1
+Define candidate root causes from evidence, anomalies, temporal evidence and dependency context; do not treat every affected downstream service as a root cause
+Deterministic candidate-generation rules
+2
+Define evaluation signals after inspecting the real schemas and evidence types
+Documented signal definitions
+3
+Build candidates from the existing IncidentEvidence, reusing correlation, temporal and topology logic
+Candidate generation with real evidence references
+4
+Analyze upstream and downstream relationships
+Topology-aware evaluation
+5
+Evaluate traces, logs, latency and metrics; missing data stays missing
+Evidence linked to actual event IDs
+6
+Define the ranking algorithm: components, normalization, conflict handling, 0–100 range
+Documented, deterministic scoring method
+7
+Rank candidates, retain supporting and contradictory evidence IDs, populate RCACandidate and RCAResult
+Reproducible ranked candidates with breakdowns
+8
+Handle ambiguous, conflicting and insufficient evidence
+Safe behavior; a high score never implies VERIFIED
+9
+Test against controlled fault scenarios with ground truth kept separate
+Focused tests and recorded results
+10
+Document, run regression, record limitations, confirm completion before D2.6
+Verified implementation and updated records
+9.2 Available signals
+Existing component
+Available signals
+Use in D2.5
+NormalizedTelemetry
+Service, timestamp, event type, trace/span IDs, status, duration, message, metric name/value, attributes
+Identify candidate services and collect evidence
+CorrelationResult
+Related event IDs, correlation type, strength, reason
+Link evidence across traces, logs and metrics
+Anomaly
+Service, type, timestamp, observed/expected values, severity
+Identify the symptom and affected service
+TemporalAnalysisResult
+Events before, at and after the anomaly; service roles
+Evaluate temporal consistency and dependency context
+Topology and topology analysis
+Dependencies, upstream services, downstream impact
+Separate possible upstream causes from downstream effects
+RCACandidate, RCAResult
+Score, breakdown, evidence IDs, limitations, status
+Return explainable, ranked hypotheses
+9.3 Scoring rules
+1.  Generate candidates from actual evidence, not from the service name alone.
+2.  Give more diagnostic weight to direct, traceable error evidence than to weak time-based correlation.
+3.  Use temporal order and topology as supporting signals, not causal proof.
+4.  Penalize only explicit contradictory evidence; do not penalize missing telemetry.
+5.  Normalize across the signals that genuinely apply, and report evidence completeness separately.
+6.  Break ties deterministically so identical inputs always give identical rankings.
+7.  Keep every candidate at HYPOTHESIS until independent verification supports a different status.
+The final formula, weights and thresholds are chosen only after inspecting real data and tests; no arbitrary weights are introduced to produce a score.
+9.4 Development rules for the remaining work
+• One step at a time, with PowerShell commands for file operations, inspection, tests and Git.
+• Inspect the repository before implementing; never assume a file, endpoint or class exists.
+• No features outside the approved milestone; no auto-healing, new testbed or new database.
+• Test every change, and never claim a pass without actual results.
+• Document every milestone and update the README before starting the next.

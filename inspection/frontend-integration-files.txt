@@ -1,0 +1,8 @@
+﻿C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\eslint.config.mjs
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\next.config.ts
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\package.json
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\tsconfig.json
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\tsconfig.tsbuildinfo
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\src\app\layout.tsx
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\src\components\layout\app-shell.tsx
+C:\Users\Kuldeeep Singh\TraceRCA-AI\frontend\src\components\layout\sidebar.tsx

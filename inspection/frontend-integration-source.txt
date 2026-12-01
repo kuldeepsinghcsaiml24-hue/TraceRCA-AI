@@ -1,0 +1,274 @@
+
+
+========== .\frontend\package.json ==========
+
+{
+  "name": "frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "next": "16.4.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "16.4.0",
+    "tailwindcss": "^4",
+    "typescript": "^5"
+  }
+}
+
+
+========== .\frontend\next.config.ts ==========
+
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  /* config options here */
+  cacheComponents: true,
+  partialPrefetching: true,
+  turbopack: {
+    rules: {
+      "*.css": {
+        loaders: ["@tailwindcss/turbopack"],
+        as: "*.css",
+      },
+    },
+  },
+};
+
+export default nextConfig;
+
+
+========== .\frontend\src\app\layout.tsx ==========
+
+import type { Metadata } from "next";
+import { Geist, Geist_Mono } from "next/font/google";
+import "./globals.css";
+
+const geistSans = Geist({
+  variable: "--font-geist-sans",
+  subsets: ["latin"],
+});
+
+const geistMono = Geist_Mono({
+  variable: "--font-geist-mono",
+  subsets: ["latin"],
+});
+
+export const metadata: Metadata = {
+  title: "TraceRCA AI | Observability Dashboard",
+  description:
+    "Distributed telemetry observability and service topology dashboard.",
+};
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html
+      lang="en"
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+    >
+      <body className="min-h-full flex flex-col">{children}</body>
+    </html>
+  );
+}
+
+
+========== .\frontend\src\components\layout\app-shell.tsx ==========
+
+"use client";
+
+import type { ReactNode } from "react";
+import Sidebar from "./sidebar";
+import Topbar from "./topbar";
+
+interface AppShellProps {
+  children: ReactNode;
+  backendConnected: boolean;
+  databaseStatus: string;
+  neo4jConnected: boolean;
+  onRefresh: () => void;
+}
+
+export default function AppShell({
+  children,
+  backendConnected,
+  databaseStatus,
+  neo4jConnected,
+  onRefresh,
+}: AppShellProps) {
+  return (
+    <main className="min-h-screen bg-[#080b12] text-slate-100">
+      <div className="flex min-h-screen">
+        <Sidebar
+          backendConnected={backendConnected}
+          databaseStatus={databaseStatus}
+          neo4jConnected={neo4jConnected}
+        />
+
+        <div className="min-w-0 flex-1">
+          <Topbar
+            backendConnected={backendConnected}
+            databaseConnected={databaseStatus === "connected"}
+            onRefresh={onRefresh}
+          />
+
+          {children}
+        </div>
+      </div>
+    </main>
+  );
+}
+
+
+========== .\frontend\src\components\layout\sidebar.tsx ==========
+
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+interface SidebarProps {
+  backendConnected: boolean;
+  databaseStatus: string;
+  neo4jConnected: boolean;
+}
+
+const navigationItems = [
+  { label: "Overview", href: "/#overview", icon: "?" },
+  { label: "Services & topology", href: "/services", icon: "?" },
+  { label: "Telemetry events", href: "/#events", icon: "?" },
+];
+
+function ConnectionRow({
+  label,
+  value,
+  good,
+}: {
+  label: string;
+  value: string;
+  good: boolean;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span
+        className={`inline-block h-2 w-2 rounded-full ${
+          good ? "bg-emerald-400" : "bg-rose-400"
+        }`}
+        aria-hidden="true"
+      />
+      <span className="text-slate-400">{label}</span>
+      <span className="ml-auto text-slate-500">{value}</span>
+    </div>
+  );
+}
+
+export default function Sidebar({
+  backendConnected,
+  databaseStatus,
+  neo4jConnected,
+}: SidebarProps) {
+  const pathname = usePathname();
+  const databaseConnected = databaseStatus === "connected";
+  const onIncidentsPage = pathname.startsWith("/incidents");
+  const onServicesPage = pathname.startsWith("/services");
+
+  return (
+    <aside className="sidebar hidden w-64 shrink-0 flex-col border-r border-white/[0.07] px-5 py-6 lg:flex">
+      <Link href="/" className="flex items-center gap-3 px-2">
+        <div className="brand-mark">T</div>
+        <div>
+          <h1 className="font-semibold tracking-wide text-white">
+            TraceRCA
+          </h1>
+          <p className="text-[10px] tracking-[0.2em] text-slate-500">
+            OBSERVABILITY AI
+          </p>
+        </div>
+      </Link>
+
+      <div className="mt-10">
+        <p className="nav-heading">WORKSPACE</p>
+        <nav className="mt-3 space-y-1" aria-label="Workspace navigation">
+          {navigationItems.map((item, index) => (
+            <Link
+              key={item.href}
+              href={item.href}
+              aria-current={
+                (index === 0 && pathname === "/") ||
+                (index === 1 && onServicesPage)
+                  ? "page"
+                  : undefined
+              }
+              className={`nav-link ${
+                (index === 0 && pathname === "/") ||
+                (index === 1 && onServicesPage)
+                  ? "nav-link-active"
+                  : ""
+              }`}
+            >
+              <span aria-hidden="true">{item.icon}</span>
+              {item.label}
+            </Link>
+          ))}
+        </nav>
+      </div>
+
+      <div className="mt-9">
+        <p className="nav-heading">PLATFORM</p>
+        <div className="mt-3 space-y-1">
+          <Link
+            href="/incidents"
+            aria-current={onIncidentsPage ? "page" : undefined}
+            className={`nav-link ${onIncidentsPage ? "nav-link-active" : ""}`}
+          >
+            <span aria-hidden="true">?</span>
+            RCA investigations
+            <span className="ml-auto text-[9px]">B3</span>
+          </Link>
+
+          <div className="nav-link opacity-60">
+            <span aria-hidden="true">?</span>
+            Auto-healing
+            <span className="ml-auto text-[9px]">PART 3</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="mt-auto rounded-xl border border-white/[0.08] bg-white/[0.025] p-4">
+        <p className="text-xs font-medium text-slate-300">
+          Data connections
+        </p>
+        <div className="mt-4 space-y-3 text-xs">
+          <ConnectionRow
+            label="FastAPI"
+            value={backendConnected ? "Online" : "Offline"}
+            good={backendConnected}
+          />
+          <ConnectionRow
+            label="PostgreSQL"
+            value={databaseStatus}
+            good={databaseConnected}
+          />
+          <ConnectionRow
+            label="Neo4j API"
+            value={neo4jConnected ? "Online" : "Unknown"}
+            good={neo4jConnected}
+          />
+        </div>
+      </div>
+    </aside>
+  );
+}
+

@@ -1,4 +1,4 @@
-from logging.config import fileConfig
+﻿from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
@@ -7,6 +7,10 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from backend.app.db.base import Base
 from backend.app.db import models
+from backend.app.db import remediation_approval
+from backend.app.db import remediation_execution
+from backend.app.db import health_verification
+from backend.app.db import remediation_rollback
 
 
 config = context.config
@@ -73,3 +77,4 @@ if context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()
+

@@ -2,6 +2,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import AppShell from "@/components/layout/app-shell";
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000";
@@ -70,7 +71,7 @@ function formatDate(value: string) {
 }
 
 function formatDuration(value: number | null | undefined) {
-  if (value == null) return "—";
+  if (value == null) return "-";
   return `${value.toFixed(1)} ms`;
 }
 
@@ -119,15 +120,7 @@ function SectionTitle({
   );
 }
 
-function StatusDot({ good }: { good: boolean }) {
-  return (
-    <span
-      className={`inline-block h-2 w-2 rounded-full ${
-        good ? "bg-emerald-400" : "bg-rose-400"
-      }`}
-    />
-  );
-}
+
 
 export default function Home() {
   const [overview, setOverview] = useState<Overview | null>(null);
@@ -207,119 +200,14 @@ useEffect(() => {
   const backendConnected =
     !errors.overview && overview !== null;
 
-  const databaseConnected =
-    overview?.database_status === "connected";
-
   return (
-    <main className="min-h-screen bg-[#080b12] text-slate-100">
-      <div className="flex min-h-screen">
-        <aside className="sidebar hidden w-64 shrink-0 flex-col border-r border-white/[0.07] px-5 py-6 lg:flex">
-          <div className="flex items-center gap-3 px-2">
-            <div className="brand-mark">T</div>
-            <div>
-              <h1 className="font-semibold tracking-wide text-white">
-                TraceRCA
-              </h1>
-              <p className="text-[10px] tracking-[0.2em] text-slate-500">
-                OBSERVABILITY AI
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-10">
-            <p className="nav-heading">WORKSPACE</p>
-            <nav className="mt-3 space-y-1">
-              <a className="nav-link nav-link-active" href="#overview">
-                <span>▦</span> Overview
-              </a>
-              <a className="nav-link" href="#services">
-                <span>◈</span> Services
-              </a>
-              <a className="nav-link" href="#topology">
-                <span>⌘</span> Service topology
-              </a>
-              <a className="nav-link" href="#events">
-                <span>≋</span> Telemetry events
-              </a>
-            </nav>
-          </div>
-
-          <div className="mt-9">
-            <p className="nav-heading">PLATFORM</p>
-            <div className="mt-3 space-y-1">
-              <div className="nav-link opacity-60">
-                <span>⌁</span> Root cause analysis
-                <span className="ml-auto text-[9px]">LATER</span>
-              </div>
-              <div className="nav-link opacity-60">
-                <span>↻</span> Auto-healing
-                <span className="ml-auto text-[9px]">LATER</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-auto rounded-xl border border-white/[0.08] bg-white/[0.025] p-4">
-            <p className="text-xs font-medium text-slate-300">
-              Data connections
-            </p>
-            <div className="mt-4 space-y-3 text-xs">
-              <div className="flex items-center gap-2">
-                <StatusDot good={backendConnected} />
-                <span className="text-slate-400">FastAPI</span>
-                <span className="ml-auto text-slate-500">
-                  {backendConnected ? "Online" : "Offline"}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <StatusDot good={databaseConnected} />
-                <span className="text-slate-400">PostgreSQL</span>
-                <span className="ml-auto text-slate-500">
-                  {overview?.database_status ?? "Unknown"}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <StatusDot good={!errors.topology && topology !== null} />
-                <span className="text-slate-400">Neo4j API</span>
-                <span className="ml-auto text-slate-500">
-                  {!errors.topology && topology !== null
-                    ? "Online"
-                    : "Unknown"}
-                </span>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        <div className="min-w-0 flex-1">
-          <header className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.07] bg-[#080b12]/90 px-5 py-4 backdrop-blur-xl sm:px-8">
-            <div>
-              <p className="text-xs text-slate-500">
-                TraceRCA AI / Workspace
-              </p>
-              <h2 className="mt-1 text-lg font-semibold text-white">
-                Observability overview
-              </h2>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2 rounded-full border border-white/[0.08] px-3 py-2 text-xs">
-                <StatusDot good={backendConnected && databaseConnected} />
-                <span className="text-slate-300">
-                  {backendConnected && databaseConnected
-                    ? "System connected"
-                    : "Connection issue"}
-                </span>
-              </div>
-              <button
-                onClick={() => void refreshDashboard()}
-                className="rounded-lg border border-white/[0.12] bg-white/[0.04] px-4 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/[0.08]"
-              >
-                ↻ Refresh
-              </button>
-            </div>
-          </header>
-
-          <div className="mx-auto max-w-[1600px] space-y-8 px-5 py-8 sm:px-8">
+    <AppShell
+      backendConnected={backendConnected}
+      databaseStatus={overview?.database_status ?? "Unknown"}
+      neo4jConnected={!errors.topology && topology !== null}
+      onRefresh={() => void refreshDashboard()}
+    >
+      <div className="mx-auto max-w-[1600px] space-y-8 px-5 py-8 sm:px-8">
             <section id="overview">
               <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
                 <div>
@@ -333,7 +221,7 @@ useEffect(() => {
                 <p className="text-xs text-slate-500">
                   Auto-refresh: 15 seconds
                   {lastUpdated && (
-                    <> · Updated {new Date(lastUpdated).toLocaleTimeString()}</>
+                    <> - Updated {new Date(lastUpdated).toLocaleTimeString()}</>
                   )}
                 </p>
               </div>
@@ -351,49 +239,49 @@ useEffect(() => {
 
               {loading && !overview && (
                 <p className="mb-4 text-sm text-slate-400">
-                  Loading live telemetry…
+                  Loading live telemetry-
                 </p>
               )}
 
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <MetricCard
                   label="Total telemetry events"
-                  value={overview?.total_events ?? "—"}
+                  value={overview?.total_events ?? "-"}
                   detail="Persisted trace, log and metric records"
-                  icon="≋"
+                  icon="01"
                 />
                 <MetricCard
                   label="Trace spans"
-                  value={overview?.trace_count ?? "—"}
+                  value={overview?.trace_count ?? "-"}
                   detail="Trace events stored in PostgreSQL"
-                  icon="⌁"
+                  icon="02"
                 />
                 <MetricCard
                   label="Observed services"
-                  value={overview?.service_count ?? "—"}
+                  value={overview?.service_count ?? "-"}
                   detail="Services reported by telemetry"
-                  icon="◈"
+                  icon="03"
                 />
                 <MetricCard
                   label="Error traces"
-                  value={overview?.error_trace_count ?? "—"}
+                  value={overview?.error_trace_count ?? "-"}
                   detail="As reported by the overview API"
-                  icon="⚠"
+                  icon="04"
                 />
               </div>
 
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <MetricCard
                   label="Logs received"
-                  value={overview?.log_count ?? "—"}
+                  value={overview?.log_count ?? "-"}
                   detail="Persisted log events"
-                  icon="≡"
+                  icon="05"
                 />
                 <MetricCard
                   label="Metrics received"
-                  value={overview?.metric_count ?? "—"}
+                  value={overview?.metric_count ?? "-"}
                   detail="Persisted metric events"
-                  icon="⌗"
+                  icon="06"
                 />
               </div>
             </section>
@@ -404,7 +292,7 @@ useEffect(() => {
                 description="Service dependencies returned by the Neo4j-backed API"
                 action={
                   topology
-                    ? `${topology.services.length} services · ${topology.dependencies.length} dependencies`
+                    ? `${topology.services.length} services - ${topology.dependencies.length} dependencies`
                     : "Waiting for topology"
                 }
               />
@@ -427,7 +315,7 @@ useEffect(() => {
                         className="flex min-w-40 items-center gap-3 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.045] px-4 py-4"
                       >
                         <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-cyan-400/10 text-lg text-cyan-300">
-                          ◈
+                          -
                         </div>
                         <div>
                           <p className="text-sm font-medium text-slate-100">
@@ -456,13 +344,36 @@ useEffect(() => {
                             key={`${dependency.source_service}-${dependency.target_service}-${index}`}
                             className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-3"
                           >
-                            <p className="text-xs text-slate-300">
-                              {dependency.source_service}
-                            </p>
-                            <p className="my-1 text-cyan-400">↓</p>
-                            <p className="text-xs text-slate-300">
-                              {dependency.target_service}
-                            </p>
+                            <div
+  className="flex flex-wrap items-center gap-2"
+  aria-label={`${dependency.source_service} depends on ${dependency.target_service}`}
+>
+  <span className="break-all text-xs font-medium text-slate-200">
+    {dependency.source_service}
+  </span>
+
+  <div className="flex items-center gap-1 text-cyan-400">
+    <svg
+      viewBox="0 0 24 24"
+      className="h-5 w-5 shrink-0"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 12h14m-6-6 6 6-6 6" />
+    </svg>
+    <span className="text-[9px] font-semibold uppercase tracking-wide">
+      depends on
+    </span>
+  </div>
+
+  <span className="break-all text-xs font-medium text-cyan-300">
+    {dependency.target_service}
+  </span>
+</div>
                           </div>
                         ))}
                       </div>
@@ -470,7 +381,7 @@ useEffect(() => {
                   </div>
                 </div>
               ) : (
-                <p className="empty-state">Loading topology…</p>
+                <p className="empty-state">Loading topology-</p>
               )}
             </section>
 
@@ -503,7 +414,7 @@ useEffect(() => {
                           className="border-b border-white/[0.045] transition hover:bg-white/[0.025]"
                         >
                           <td className="px-3 py-4 font-medium text-slate-200">
-                            <span className="mr-2 text-cyan-400">◈</span>
+                            <span className="mr-2 text-cyan-400">-</span>
                             {service.service_name}
                           </td>
                           <td className="px-3 py-4 text-slate-300">
@@ -525,7 +436,7 @@ useEffect(() => {
                 </div>
               ) : (
                 <p className="empty-state">
-                  {loading ? "Loading services…" : "No services available."}
+                  {loading ? "Loading services-" : "No services available."}
                 </p>
               )}
             </section>
@@ -574,7 +485,7 @@ useEffect(() => {
                             {event.operation_name ??
                               event.message ??
                               event.metric_name ??
-                              "—"}
+                              "-"}
                           </td>
                           <td className="px-3 py-4">
                             <span
@@ -586,7 +497,7 @@ useEffect(() => {
                                     : "text-slate-500"
                               }
                             >
-                              {event.status ?? "—"}
+                              {event.status ?? "-"}
                             </span>
                           </td>
                           <td className="px-3 py-4 text-slate-400">
@@ -602,18 +513,16 @@ useEffect(() => {
                 </div>
               ) : (
                 <p className="empty-state">
-                  {loading ? "Loading events…" : "No recent events available."}
+                  {loading ? "Loading events-" : "No recent events available."}
                 </p>
               )}
             </section>
 
             <footer className="flex flex-wrap justify-between gap-2 border-t border-white/[0.07] pt-5 text-xs text-slate-600">
-              <span>TraceRCA AI · Observability Foundation</span>
-              <span>Live API data · Refresh interval 15 seconds</span>
+              <span>TraceRCA AI - Observability Foundation</span>
+              <span>Live API data - Refresh interval 15 seconds</span>
             </footer>
           </div>
-        </div>
-      </div>
-    </main>
+    </AppShell>
   );
 }

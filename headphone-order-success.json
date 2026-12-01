@@ -1,0 +1,13 @@
+﻿{
+    "order_id":  "c77e52db-fe38-4709-8368-e8c698aa3c5b",
+    "product_id":  "HEADPHONE-001",
+    "quantity":  1,
+    "amount":  499.99,
+    "status":  "created",
+    "payment":  {
+                    "payment_id":  "5d3573a2-ae46-4db7-bb8b-ba38c0ba81d3",
+                    "order_id":  "c77e52db-fe38-4709-8368-e8c698aa3c5b",
+                    "amount":  499.99,
+                    "status":  "completed"
+                }
+}

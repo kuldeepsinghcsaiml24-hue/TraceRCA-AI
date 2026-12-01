@@ -1,0 +1,903 @@
+
+
+========== .\backend\app\telemetry\remediation_schemas.py ==========
+from uuid import UUID
+
+from pydantic import BaseModel, Field, model_validator
+
+from .remediation_models import RemediationPlan
+
+
+class RemediationPlanResponse(BaseModel):
+    """Public response contract for a remediation recommendation plan.
+
+    The response communicates recommendations only. It does not
+    authorize or execute any remediation action.
+    """
+
+    incident_id: UUID
+    plan: RemediationPlan
+
+    disclaimer: str = Field(
+        default=(
+            "These are advisory recommendations only. "
+            "No remediation action has been executed or authorized. "
+            "Policy validation and human approval are required "
+            "before any future execution."
+        ),
+        min_length=1,
+        max_length=2000,
+    )
+
+    @model_validator(mode="after")
+    def validate_incident_reference(self):
+        """Ensure the response and plan refer to the same incident."""
+
+        if self.incident_id != self.plan.incident_id:
+            raise ValueError(
+                "Response incident_id must match remediation plan incident_id"
+            )
+
+        return self
+
+
+========== .\backend\app\telemetry\remediation_models.py ==========
+from typing import Literal
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field, model_validator
+
+from .rca_models import (
+    EvidenceConfidenceAssessment,
+    VerificationStatus,
+)
+
+
+RemediationCategory = Literal[
+    "SERVICE_UNAVAILABLE",
+    "HIGH_CPU",
+    "DATABASE_CONNECTION_EXHAUSTION",
+    "HIGH_LATENCY",
+    "MEMORY_PRESSURE",
+    "UNKNOWN",
+]
+
+ClassificationStatus = Literal[
+    "SUPPORTED",
+    "AMBIGUOUS",
+    "UNSUPPORTED",
+]
+
+RecommendationType = Literal[
+    "REMEDIATION",
+    "INVESTIGATION",
+]
+
+RecommendationPriority = Literal[
+    "CRITICAL",
+    "HIGH",
+    "MEDIUM",
+    "LOW",
+    "UNASSIGNED",
+]
+
+RiskLevel = Literal[
+    "LOW",
+    "MODERATE",
+    "HIGH",
+]
+
+ImpactLevel = Literal[
+    "LOW",
+    "MODERATE",
+    "HIGH",
+]
+
+
+class RemediationRecommendation(BaseModel):
+    """An evidence-linked recommendation derived from an RCA candidate.
+
+    This model describes a proposed action only. It does not execute
+    remediation or authorize infrastructure changes.
+    """
+
+    recommendation_id: UUID = Field(default_factory=uuid4)
+
+    candidate_id: UUID
+    service_name: str = Field(min_length=1, max_length=255)
+
+    category: RemediationCategory = "UNKNOWN"
+    classification_status: ClassificationStatus = "UNSUPPORTED"
+
+    strategy_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+    )
+
+    recommendation_type: RecommendationType = "INVESTIGATION"
+
+    recommended_action: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
+
+    rationale: str = Field(
+        min_length=1,
+        max_length=3000,
+    )
+
+    priority: RecommendationPriority = "UNASSIGNED"
+
+    risk_level: RiskLevel | None = None
+    impact_level: ImpactLevel | None = None
+    expected_impact: str | None = Field(
+        default=None,
+        max_length=2000,
+    )
+
+    source_ranking_score: float = Field(ge=0, le=100)
+
+    source_confidence_assessment: (
+        EvidenceConfidenceAssessment | None
+    ) = None
+
+    source_verification_status: VerificationStatus = "HYPOTHESIS"
+
+    supporting_evidence_ids: list[int | UUID] = Field(
+        default_factory=list
+    )
+
+    contradictory_evidence_ids: list[int | UUID] = Field(
+        default_factory=list
+    )
+
+    limitations: list[str] = Field(default_factory=list)
+
+    execution_status: Literal["NOT_EXECUTED"] = "NOT_EXECUTED"
+
+    @model_validator(mode="after")
+    def validate_recommendation(self):
+        """Enforce conservative classification and execution boundaries."""
+
+        if self.classification_status == "UNSUPPORTED":
+            if self.category != "UNKNOWN":
+                raise ValueError(
+                    "Unsupported classifications must use UNKNOWN category"
+                )
+
+            if self.strategy_id is not None:
+                raise ValueError(
+                    "Unsupported classifications cannot reference a strategy"
+                )
+
+            if self.recommendation_type != "INVESTIGATION":
+                raise ValueError(
+                    "Unsupported classifications must remain investigation-only"
+                )
+
+        if self.classification_status == "SUPPORTED":
+            if self.category == "UNKNOWN":
+                raise ValueError(
+                    "Supported classifications must have a known category"
+                )
+
+            if self.strategy_id is None:
+                raise ValueError(
+                    "Supported classifications must reference a strategy"
+                )
+
+        if self.recommendation_type == "REMEDIATION":
+            if self.classification_status != "SUPPORTED":
+                raise ValueError(
+                    "Remediation recommendations require SUPPORTED classification"
+                )
+
+        if self.source_verification_status == "REJECTED":
+            if self.recommendation_type != "INVESTIGATION":
+                raise ValueError(
+                    "Rejected RCA candidates must remain investigation-only"
+                )
+
+        if self.classification_status == "AMBIGUOUS":
+            if self.recommendation_type != "INVESTIGATION":
+                raise ValueError(
+                    "Ambiguous classifications must remain investigation-only"
+                )
+
+        if self.recommendation_type == "INVESTIGATION":
+            if self.priority == "CRITICAL":
+                raise ValueError(
+                    "Investigation-only recommendations cannot have CRITICAL priority"
+                )
+
+        if any(not item.strip() for item in self.limitations):
+            raise ValueError("Limitations cannot contain empty strings")
+
+        return self
+
+
+class RemediationPlan(BaseModel):
+    """Structured recommendation plan generated from an RCA investigation.
+
+    A plan is advisory. Policy validation, human approval and execution
+    belong to later Part 3 milestones.
+    """
+
+    incident_id: UUID
+
+    evidence_status: Literal[
+        "AVAILABLE",
+        "PARTIAL",
+        "NONE",
+    ]
+
+    investigation_status: Literal[
+        "CANDIDATES_FOUND",
+        "INSUFFICIENT_EVIDENCE",
+        "NO_CANDIDATES",
+    ]
+
+    plan_status: Literal[
+        "RECOMMENDATIONS_AVAILABLE",
+        "INVESTIGATION_REQUIRED",
+        "NO_RECOMMENDATIONS",
+    ]
+
+    recommendations: list[RemediationRecommendation] = Field(
+        default_factory=list
+    )
+
+    limitations: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_plan(self):
+        """Keep plan status consistent with its recommendations."""
+
+        if not self.recommendations:
+            if self.plan_status != "NO_RECOMMENDATIONS":
+                raise ValueError(
+                    "An empty plan must have NO_RECOMMENDATIONS status"
+                )
+
+        elif all(
+            item.recommendation_type == "INVESTIGATION"
+            for item in self.recommendations
+        ):
+            if self.plan_status != "INVESTIGATION_REQUIRED":
+                raise ValueError(
+                    "Investigation-only plans must have "
+                    "INVESTIGATION_REQUIRED status"
+                )
+
+        elif self.plan_status != "RECOMMENDATIONS_AVAILABLE":
+            raise ValueError(
+                "Plans containing remediation recommendations must "
+                "have RECOMMENDATIONS_AVAILABLE status"
+            )
+
+        if any(not item.strip() for item in self.limitations):
+            raise ValueError("Plan limitations cannot contain empty strings")
+
+        return self
+
+
+
+========== .\backend\app\telemetry\remediation_approval_schemas.py ==========
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+ApprovalStatus = Literal[
+    "PENDING",
+    "APPROVED",
+    "REJECTED",
+    "EXPIRED",
+    "CANCELLED",
+]
+
+
+class RemediationApprovalCreate(BaseModel):
+    """Contract for requesting human approval of a policy-eligible action."""
+
+    incident_id: UUID
+    recommendation_id: UUID
+    validation_id: UUID
+
+    policy_version: str = Field(
+        min_length=1,
+        max_length=50,
+    )
+
+    expires_in_minutes: int = Field(
+        default=30,
+        ge=1,
+        le=10080,
+    )
+
+
+class RemediationApprovalDecision(BaseModel):
+    """Contract for an approver's decision.
+
+    Approver identity must come from trusted authentication context,
+    never from this request body.
+    """
+
+    decision: Literal["APPROVED", "REJECTED"]
+
+    reason: str | None = Field(
+        default=None,
+        max_length=2000,
+    )
+
+
+class RemediationApprovalResponse(BaseModel):
+    """Public representation of a persisted approval request."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    approval_id: UUID
+    incident_id: UUID
+    recommendation_id: UUID
+    validation_id: UUID
+
+    policy_version: str
+    status: ApprovalStatus
+
+    requested_at: datetime
+    expires_at: datetime
+    decided_at: datetime | None = None
+
+    approver_subject: str | None = None
+    decision_reason: str | None = None
+
+    execution_authorized: Literal[False] = False
+    execution_status: Literal["NOT_EXECUTED"] = "NOT_EXECUTED"
+
+    @model_validator(mode="after")
+    def validate_approval_safety(self):
+        if self.status in {"APPROVED", "REJECTED"}:
+            if self.decided_at is None:
+                raise ValueError(
+                    "A completed decision must include decided_at"
+                )
+
+            if not self.approver_subject:
+                raise ValueError(
+                    "A completed decision must identify the trusted approver"
+                )
+
+        if self.execution_authorized:
+            raise ValueError(
+                "Human approval must never authorize remediation execution"
+            )
+
+        return self
+
+
+========== .\backend\app\telemetry\remediation_execution_schemas.py ==========
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+
+
+ExecutionStatus = Literal[
+    "PENDING",
+    "AUTHORIZED",
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+    "CANCELLED",
+]
+
+
+class RemediationExecutionRequest(BaseModel):
+    """Request to execute an existing human-approved remediation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    approval_id: UUID
+
+    idempotency_key: str = Field(
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+
+
+class RemediationExecutionRecord(BaseModel):
+    """Internal execution lifecycle contract.
+
+    This model records execution state. It does not execute actions,
+    grant authorization, or accept arbitrary infrastructure commands.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: UUID
+    approval_id: UUID
+    incident_id: UUID
+    recommendation_id: UUID
+    validation_id: UUID
+
+    handler_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    status: ExecutionStatus = "PENDING"
+
+    idempotency_key: str = Field(
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+
+    requested_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    requested_by: str = Field(
+        min_length=1,
+        max_length=255,
+    )
+
+    result: dict[str, Any] | None = None
+
+    error_code: str | None = Field(
+        default=None,
+        max_length=100,
+    )
+
+    error_message: str | None = Field(
+        default=None,
+        max_length=2000,
+    )
+
+    @model_validator(mode="after")
+    def validate_execution_lifecycle(self):
+        """Enforce timestamp and outcome consistency."""
+
+        timestamps = [
+            self.requested_at,
+            self.started_at,
+            self.completed_at,
+        ]
+
+        for timestamp in timestamps:
+            if timestamp is not None and timestamp.utcoffset() is None:
+                raise ValueError(
+                    "Execution timestamps must be timezone-aware"
+                )
+
+        if self.started_at and self.started_at < self.requested_at:
+            raise ValueError(
+                "Execution cannot start before it was requested"
+            )
+
+        if self.completed_at:
+            reference_time = self.started_at or self.requested_at
+
+            if self.completed_at < reference_time:
+                raise ValueError(
+                    "Execution cannot complete before it starts"
+                )
+
+        if self.status in {"RUNNING", "SUCCEEDED", "FAILED"}:
+            if self.started_at is None:
+                raise ValueError(
+                    "Started execution states require started_at"
+                )
+
+        if self.status in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            if self.completed_at is None:
+                raise ValueError(
+                    "Terminal execution states require completed_at"
+                )
+
+        if self.status == "RUNNING" and self.completed_at is not None:
+            raise ValueError(
+                "Running execution cannot have completed_at"
+            )
+
+        if self.status == "SUCCEEDED":
+            if self.result is None:
+                raise ValueError(
+                    "Successful execution requires a result"
+                )
+
+            if self.error_code or self.error_message:
+                raise ValueError(
+                    "Successful execution cannot contain failure details"
+                )
+
+        if self.status == "FAILED":
+            if not self.error_code:
+                raise ValueError(
+                    "Failed execution requires an error_code"
+                )
+
+        if self.status != "FAILED":
+            if self.error_code or self.error_message:
+                raise ValueError(
+                    "Failure details are only valid for failed executions"
+                )
+
+        if self.status != "SUCCEEDED" and self.result is not None:
+            raise ValueError(
+                "Only successful executions may contain a result"
+            )
+
+        return self
+
+
+class RemediationExecutionResponse(BaseModel):
+    """Execution status returned to authorized API consumers."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    execution_id: UUID
+    approval_id: UUID
+    incident_id: UUID
+    recommendation_id: UUID
+
+    handler_id: str
+    status: ExecutionStatus
+
+    requested_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    requested_by: str
+
+    result: dict[str, Any] | None = None
+
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+========== .\backend\app\telemetry\remediation_rollback_schemas.py ==========
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    model_validator,
+)
+
+
+RollbackStatus = Literal[
+    "PENDING",
+    "AUTHORIZED",
+    "RUNNING",
+    "SUCCEEDED",
+    "FAILED",
+    "CANCELLED",
+]
+
+
+class RemediationRollbackRequest(BaseModel):
+    """Request to create a rollback for an eligible remediation execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: UUID
+
+    idempotency_key: str = Field(
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+
+
+class RemediationRollbackRecord(BaseModel):
+    """Internal rollback lifecycle and authorization audit contract."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rollback_id: UUID
+    execution_id: UUID
+    verification_id: UUID
+    incident_id: UUID
+
+    strategy_id: str = Field(min_length=1, max_length=100)
+    handler_id: str = Field(min_length=1, max_length=100)
+
+    status: RollbackStatus = "PENDING"
+
+    idempotency_key: str = Field(
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+
+    requested_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    requested_by: str = Field(min_length=1, max_length=255)
+
+    authorized_by: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+    )
+    authorized_at: datetime | None = None
+
+    result: dict[str, Any] | None = None
+    error_code: str | None = Field(default=None, max_length=100)
+    error_message: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_rollback_lifecycle(self):
+        """Enforce timestamp, authorization, and outcome consistency."""
+
+        timestamps = [
+            self.requested_at,
+            self.authorized_at,
+            self.started_at,
+            self.completed_at,
+        ]
+
+        for timestamp in timestamps:
+            if timestamp is not None and timestamp.utcoffset() is None:
+                raise ValueError(
+                    "Rollback timestamps must be timezone-aware"
+                )
+
+        if self.authorized_at and self.authorized_at < self.requested_at:
+            raise ValueError(
+                "Rollback cannot be authorized before it was requested"
+            )
+
+        if self.started_at:
+            reference_time = self.authorized_at or self.requested_at
+
+            if self.started_at < reference_time:
+                raise ValueError(
+                    "Rollback cannot start before authorization"
+                )
+
+        if self.completed_at:
+            reference_time = self.started_at or self.requested_at
+
+            if self.completed_at < reference_time:
+                raise ValueError(
+                    "Rollback cannot complete before it starts"
+                )
+
+        if self.status in {
+            "AUTHORIZED",
+            "RUNNING",
+            "SUCCEEDED",
+            "FAILED",
+        }:
+            if self.authorized_by is None or self.authorized_at is None:
+                raise ValueError(
+                    "Authorized rollback states require authorization audit fields"
+                )
+
+        if self.status in {"RUNNING", "SUCCEEDED", "FAILED"}:
+            if self.started_at is None:
+                raise ValueError(
+                    "Running and completed rollback states require started_at"
+                )
+
+        if self.status in {"SUCCEEDED", "FAILED", "CANCELLED"}:
+            if self.completed_at is None:
+                raise ValueError(
+                    "Terminal rollback states require completed_at"
+                )
+
+        if self.status == "RUNNING" and self.completed_at is not None:
+            raise ValueError(
+                "Running rollback cannot have completed_at"
+            )
+
+        if self.status == "SUCCEEDED":
+            if self.result is None:
+                raise ValueError(
+                    "Successful rollback requires a result"
+                )
+
+            if self.error_code or self.error_message:
+                raise ValueError(
+                    "Successful rollback cannot contain failure details"
+                )
+
+        if self.status == "FAILED":
+            if not self.error_code:
+                raise ValueError(
+                    "Failed rollback requires an error_code"
+                )
+
+        if self.status != "FAILED":
+            if self.error_code or self.error_message:
+                raise ValueError(
+                    "Failure details are only valid for failed rollbacks"
+                )
+
+        if self.status != "SUCCEEDED" and self.result is not None:
+            raise ValueError(
+                "Only successful rollbacks may contain a result"
+            )
+
+        return self
+
+
+class RemediationRollbackResponse(BaseModel):
+    """Rollback status returned to authorized API consumers."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    rollback_id: UUID
+    execution_id: UUID
+    verification_id: UUID
+    incident_id: UUID
+
+    strategy_id: str
+    handler_id: str
+    status: RollbackStatus
+
+    requested_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+    requested_by: str
+
+    result: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+========== .\backend\app\telemetry\health_verification_schemas.py ==========
+from datetime import datetime
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+HealthStatus = Literal[
+    "HEALTHY",
+    "DEGRADED",
+    "UNHEALTHY",
+    "INSUFFICIENT_DATA",
+]
+
+HealthEvidenceStatus = Literal[
+    "AVAILABLE",
+    "PARTIAL",
+    "INSUFFICIENT",
+]
+
+
+class HealthVerificationRequest(BaseModel):
+    """Request to verify the health of a remediated service."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    execution_id: UUID
+
+
+class HealthMetricMeasurement(BaseModel):
+    """Aggregated observation for one telemetry metric."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric_name: str = Field(min_length=1, max_length=255)
+    sample_count: int = Field(ge=1)
+    average_value: float
+    latest_value: float
+
+
+class HealthWindowMeasurement(BaseModel):
+    """Health evidence collected for a specific service and time window."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    service_name: str = Field(min_length=1, max_length=255)
+
+    window_start: datetime
+    window_end: datetime
+
+    classified_span_count: int = Field(ge=0)
+    error_span_count: int = Field(ge=0)
+
+    average_latency_ms: float | None = Field(default=None, ge=0)
+    p95_latency_ms: float | None = Field(default=None, ge=0)
+
+    error_rate_pct: float | None = Field(default=None, ge=0, le=100)
+
+    metrics: list[HealthMetricMeasurement] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_measurement(self):
+        if self.window_start.tzinfo is None or self.window_start.utcoffset() is None:
+            raise ValueError("window_start must be timezone-aware")
+
+        if self.window_end.tzinfo is None or self.window_end.utcoffset() is None:
+            raise ValueError("window_end must be timezone-aware")
+
+        if self.window_end <= self.window_start:
+            raise ValueError("window_end must be later than window_start")
+
+        if self.error_span_count > self.classified_span_count:
+            raise ValueError(
+                "error_span_count cannot exceed classified_span_count"
+            )
+
+        if self.classified_span_count == 0 and self.error_span_count > 0:
+            raise ValueError("Error spans require classified span samples")
+
+        return self
+
+
+class HealthVerificationResult(BaseModel):
+    """Final health verification result linked to a remediation execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    verification_id: UUID
+    execution_id: UUID
+    incident_id: UUID
+
+    service_name: str = Field(min_length=1, max_length=255)
+
+    status: HealthStatus
+    evidence_status: HealthEvidenceStatus
+
+    baseline: HealthWindowMeasurement | None = None
+    post_remediation: HealthWindowMeasurement | None = None
+
+    findings: list[str] = Field(default_factory=list)
+    evaluated_at: datetime
+
+    @model_validator(mode="after")
+    def validate_result(self):
+        if self.evaluated_at.tzinfo is None or self.evaluated_at.utcoffset() is None:
+            raise ValueError("evaluated_at must be timezone-aware")
+
+        for measurement in (self.baseline, self.post_remediation):
+            if measurement is not None and measurement.service_name != self.service_name:
+                raise ValueError(
+                    "Measurement service_name must match verification service_name"
+                )
+
+        if self.status == "HEALTHY":
+            if self.evidence_status != "AVAILABLE":
+                raise ValueError(
+                    "A HEALTHY result requires available evidence"
+                )
+            if self.baseline is None or self.post_remediation is None:
+                raise ValueError(
+                    "A HEALTHY result requires baseline and post-remediation measurements"
+                )
+
+        if self.status == "DEGRADED":
+            if self.baseline is None or self.post_remediation is None:
+                raise ValueError(
+                    "A DEGRADED result requires baseline and post-remediation measurements"
+                )
+
+        if self.status == "INSUFFICIENT_DATA":
+            if self.evidence_status == "AVAILABLE":
+                raise ValueError(
+                    "INSUFFICIENT_DATA cannot have fully available evidence"
+                )
+
+        return self
+

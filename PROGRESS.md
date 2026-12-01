@@ -3064,3 +3064,48 @@ P2.8 final verification (2026-11-28):
 All eight milestones are documented and final regression verification passed.
 
 **Closeout boundary:** Phase 2 delivers generic recovery architecture only. Real Order Service and Payment Service recovery integrations, production recovery execution, and Phase 3 work remain separate and require their own inspection, design, and explicit approval.
+
+---
+
+## PH3.2 — Secure Service Client Architecture
+
+**Status: COMPLETED — VERIFIED**
+
+**Closed:** 28 November 2026
+
+Implementation completed:
+- Secure asynchronous HTTPX service client.
+- Explicit operation registry and restricted HTTP methods and paths.
+- Order and Payment service URL configuration.
+- URL, path, traversal, and protocol validation.
+- Bounded HTTP timeouts and safe transport error handling.
+- Redirects and environment proxy inheritance disabled.
+- Dedicated service-client factory.
+- Focused client tests and integration with the existing recovery architecture.
+
+Verification:
+- Python compilation: PASS.
+- Recovery service client tests: 43 passed.
+- Existing recovery architecture tests: 185 passed.
+- Full tests-directory regression: 844 passed, 17 warnings.
+- PH3.2 file whitespace checks: PASS.
+
+Regression command:
+`python -m pytest .\tests -q`
+
+Architectural boundary:
+The client provides secure transport only. It does not bypass existing approval, policy, authorization, or trusted execution-context requirements. Real Order and Payment Service recovery has not yet been implemented.
+
+Known prerequisites:
+Recovery-control endpoints, authentication contracts, request/response schemas, idempotency behavior, and safe recovery semantics must be confirmed during the adapter milestones.
+
+**Next milestone: PH3.3 — Order Service Recovery Adapter.**
+
+## PH3.3 implementation update
+
+TraceRCA-side Order Service recovery adapter implemented with dedicated
+Bearer authentication, idempotency-key propagation, strict contract
+validation, explicit capability registration and mock-based tests.
+
+The proposed Order Service control endpoint remains an external
+testbed-owner dependency. Real end-to-end recovery is not yet verified.

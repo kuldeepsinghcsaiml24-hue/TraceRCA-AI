@@ -1,0 +1,953 @@
+# P3.1 — Remediation Recommendation Engine
+
+**Project:** TraceRCA AI – Distributed OpenTelemetry Multi-Layer Causal Inference & Auto-Healing Engine  
+**Part:** Part 3 — Auto-Healing and Production  
+**Milestone:** P3.1 — Remediation Recommendation Engine  
+**Status:** Implemented and Tested  
+**Date:** 23 November 2026
+
+---
+
+## 1. Overview
+
+The Remediation Recommendation Engine is the first milestone of Part 3 of TraceRCA AI.
+
+Its purpose is to transform structured Root Cause Analysis (RCA) results into actionable, evidence-backed remediation recommendations.
+
+The existing RCA engine identifies potential root causes, ranks candidates, evaluates evidence, and generates explanations. However, identifying a root cause does not automatically determine what action should be taken.
+
+P3.1 introduces a recommendation layer that:
+
+- Consumes structured RCA results.
+- Classifies root cause candidates into supported remediation categories.
+- Maps supported categories to predefined remediation strategies.
+- Generates actionable recommendations.
+- Assesses recommendation priority, operational risk, and potential impact.
+- Preserves RCA confidence, verification status, evidence references, and limitations.
+- Produces structured remediation plans.
+- Supports multiple root cause candidates.
+- Handles unsupported, ambiguous, and insufficiently verified candidates conservatively.
+
+**Important:** P3.1 generates recommendations only. It does not execute remediation actions or modify infrastructure.
+
+---
+
+## 2. Position in TraceRCA Architecture
+
+P3.1 operates after the existing RCA pipeline.
+
+### Architecture Flow
+
+```text
+OpenTelemetry Data
+        |
+        v
+Telemetry Ingestion
+        |
+        v
+Normalization and Correlation
+        |
+        v
+Service Dependency Graph
+        |
+        v
+Temporal Analysis
+        |
+        v
+Causal Inference
+        |
+        v
+Evidence and Confidence Scoring
+        |
+        v
+Graph RAG and RCA Explanations
+        |
+        v
+RCA Execution Service
+        |
+        v
+P3.1 Remediation Recommendation Engine
+        |
+        v
+Candidate Classification
+        |
+        v
+Strategy Mapping
+        |
+        v
+Recommendation Generation
+        |
+        v
+Priority, Risk and Impact Assessment
+        |
+        v
+Structured Remediation Plan
+        |
+        v
+P3.2 Policy and Safety Validation
+```
+
+P3.1 integrates with the existing RCA execution service so that remediation recommendations are included in the RCA response.
+
+The same execution service is used by both the synchronous RCA API and asynchronous RCA worker.
+
+---
+
+## 3. Objectives
+
+The primary objectives of P3.1 are:
+
+1. Convert RCA findings into structured remediation recommendations.
+2. Maintain traceability between recommendations and their original RCA candidates.
+3. Use deterministic classification and predefined remediation strategies.
+4. Prevent unsupported root cause hypotheses from receiving unsafe recommendations.
+5. Preserve evidence and confidence information.
+6. Assess operational risk and potential impact.
+7. Generate structured remediation plans for downstream milestones.
+8. Maintain a strict separation between recommendation and execution.
+
+---
+
+## 4. Implementation Structure
+
+### Backend modules
+
+Location:
+
+`backend/app/telemetry/`
+
+| File | Responsibility |
+|---|---|
+| `remediation_models.py` | Defines remediation domain models and enums. |
+| `remediation_schemas.py` | Defines structured remediation plan and response contracts. |
+| `remediation_catalog.py` | Stores predefined remediation strategies. |
+| `remediation_classifier.py` | Classifies RCA candidates into remediation categories. |
+| `remediation_recommender.py` | Generates recommendations from RCA results. |
+| `remediation_assessor.py` | Assesses operational risk and potential impact. |
+| `remediation_service.py` | Reserved for remediation service-level orchestration. |
+| `remediation_plan_builder.py` | Builds structured remediation plans and response objects. |
+
+### Test modules
+
+Location:
+
+`tests/`
+
+| File | Responsibility |
+|---|---|
+| `test_remediation_assessor.py` | Tests risk and impact assessment. |
+| `test_remediation_plan_builder.py` | Tests remediation plan construction and validation. |
+| `test_remediation_recommender.py` | Tests recommendation generation and eligibility. |
+
+---
+
+## 5. Remediation Domain Model
+
+The remediation engine uses structured domain models to represent categories, classifications, recommendations, and plans.
+
+### 5.1 Remediation Categories
+
+The following categories are supported:
+
+| Category | Description |
+|---|---|
+| `SERVICE_UNAVAILABLE` | Service availability-related issues. |
+| `HIGH_CPU` | High CPU utilization or CPU pressure. |
+| `DATABASE_CONNECTION_EXHAUSTION` | Database connection pool exhaustion. |
+| `HIGH_LATENCY` | High latency or slow dependency responses. |
+| `MEMORY_PRESSURE` | Memory pressure or resource constraints. |
+| `UNKNOWN` | Unsupported or unidentified categories. |
+
+### 5.2 Classification Status
+
+| Status | Meaning |
+|---|---|
+| `SUPPORTED` | Candidate matches a supported remediation category. |
+| `AMBIGUOUS` | Candidate matches multiple categories and requires investigation. |
+| `UNSUPPORTED` | Candidate cannot be mapped to a supported category. |
+
+### 5.3 Recommendation Types
+
+| Type | Meaning |
+|---|---|
+| `REMEDIATION` | A predefined remediation action is recommended, subject to downstream validation and approval. |
+| `INVESTIGATION` | Additional investigation is required before a remediation action can be recommended. |
+
+### 5.4 Recommendation Priority
+
+Supported priority values:
+
+- `CRITICAL`
+- `HIGH`
+- `MEDIUM`
+- `LOW`
+- `UNASSIGNED`
+
+The current RCA candidate model does not provide a dedicated incident severity field. Therefore, the engine does not invent severity or derive priority from the RCA ranking score.
+
+Priority remains `UNASSIGNED` when the required severity information is unavailable.
+
+### 5.5 Risk and Impact Levels
+
+Risk levels:
+
+- `LOW`
+- `MODERATE`
+- `HIGH`
+
+Impact levels:
+
+- `LOW`
+- `MODERATE`
+- `HIGH`
+
+Risk represents the operational risk associated with a proposed strategy.
+
+Impact represents the potential service impact associated with the strategy. It does not represent a confirmed incident severity or guaranteed outcome.
+
+---
+
+## 6. Strategy Catalog
+
+The strategy catalog contains predefined remediation strategies.
+
+The catalog uses immutable strategy definitions and provides deterministic category-to-strategy mapping.
+
+### Supported strategies
+
+| Strategy ID | Category | Recommendation Type |
+|---|---|---|
+| `SERVICE_AVAILABILITY_RECOVERY` | SERVICE_UNAVAILABLE | REMEDIATION |
+| `CPU_PRESSURE_INVESTIGATION` | HIGH_CPU | INVESTIGATION |
+| `DB_CONNECTION_POOL_INVESTIGATION` | DATABASE_CONNECTION_EXHAUSTION | INVESTIGATION |
+| `DEPENDENCY_LATENCY_INVESTIGATION` | HIGH_LATENCY | INVESTIGATION |
+| `MEMORY_PRESSURE_INVESTIGATION` | MEMORY_PRESSURE | INVESTIGATION |
+
+### Strategy characteristics
+
+**1. Service Availability Recovery**
+
+- Risk: MODERATE
+- Impact: HIGH
+- Focus: Assess service health, recent deployments, and dependencies.
+- A controlled restart may be considered only after policy validation and explicit human approval.
+- Restart execution is not performed by P3.1.
+
+**2. CPU Pressure Investigation**
+
+- Risk: LOW
+- Impact: MODERATE
+- Focus: Investigate workload and resource constraints.
+- No automatic scaling or configuration changes are performed.
+
+**3. Database Connection Pool Investigation**
+
+- Risk: LOW
+- Impact: MODERATE
+- Focus: Investigate connection pool exhaustion, connection leaks, bottlenecks, and demand constraints.
+
+**4. Dependency Latency Investigation**
+
+- Risk: LOW
+- Impact: MODERATE
+- Focus: Investigate slow dependencies and possible latency sources.
+
+**5. Memory Pressure Investigation**
+
+- Risk: LOW
+- Impact: MODERATE
+- Focus: Investigate memory growth, workload behavior, and resource constraints.
+
+Expected impact descriptions are qualified statements. They do not guarantee service recovery or performance improvement.
+
+---
+
+## 7. Candidate Classification
+
+The classification component analyzes RCA candidate hypotheses and maps them to predefined remediation categories.
+
+### Classification process
+
+```text
+RCA Candidate
+      |
+      v
+Hypothesis Analysis
+      |
+      v
+Phrase and Category Matching
+      |
+      v
+Negation and Exclusion Handling
+      |
+      v
+Category Evaluation
+      |
+      +---------------------+
+      |          |          |
+      v          v          v
+  SUPPORTED  AMBIGUOUS  UNSUPPORTED
+      |          |          |
+      v          v          v
+ Strategy    Investigation Investigation
+  Mapping      Required     Required
+```
+
+### Classification behavior
+
+- A single supported category produces `SUPPORTED`.
+- Multiple matching categories produce `AMBIGUOUS`.
+- No matching category produces `UNSUPPORTED`.
+- Negated or excluded hypotheses are not treated as confirmed supported categories.
+- Contrast clauses are considered when interpreting hypotheses.
+
+For example:
+
+| RCA Hypothesis | Classification |
+|---|---|
+| Service unavailable | SUPPORTED |
+| Database connection pool exhausted | SUPPORTED |
+| High CPU and memory pressure | AMBIGUOUS |
+| Unsupported infrastructure condition | UNSUPPORTED |
+| High CPU ruled out, but memory pressure detected | MEMORY_PRESSURE supported |
+
+Ambiguous and unsupported candidates remain investigation-only.
+
+---
+
+## 8. Recommendation Generation
+
+The recommendation component processes every RCA candidate independently.
+
+Main function:
+
+`generate_recommendations(rca_result)`
+
+### Processing workflow
+
+1. Read the structured RCA result.
+2. Extract individual root cause candidates.
+3. Classify each candidate.
+4. Retrieve its corresponding strategy.
+5. Evaluate recommendation eligibility.
+6. Generate a remediation or investigation recommendation.
+7. Preserve source RCA information.
+8. Assess risk and impact.
+9. Return structured recommendations.
+
+### Remediation eligibility
+
+A candidate can receive a remediation recommendation only when all the following conditions are satisfied:
+
+1. Candidate verification status is `VERIFIED`.
+2. A confidence assessment exists.
+3. Confidence level is `HIGH`.
+4. RCA evidence status is `AVAILABLE`.
+5. Candidate classification is supported.
+6. The mapped catalog strategy supports a remediation recommendation.
+
+If any eligibility condition is not met, the recommendation remains investigation-only.
+
+Investigation strategies never become remediation actions merely because a candidate has high confidence.
+
+### Preserved RCA information
+
+Each recommendation retains:
+
+- Recommendation ID.
+- Original candidate ID.
+- Service name.
+- Remediation category.
+- Classification status.
+- Strategy ID.
+- Recommendation type.
+- Source ranking score.
+- Source confidence assessment.
+- Source verification status.
+- Supporting evidence IDs.
+- Contradictory evidence IDs.
+- Limitations.
+
+This maintains traceability between the RCA result and the generated recommendation.
+
+---
+
+## 9. Priority, Confidence, Risk and Impact Assessment
+
+The assessment component enriches generated recommendations using strategy metadata.
+
+### Priority
+
+Priority is currently `UNASSIGNED` because the RCA candidate contract does not expose a dedicated incident severity field.
+
+The engine does not treat the RCA ranking score as incident severity.
+
+### Confidence
+
+The original RCA confidence assessment is preserved.
+
+Confidence represents evidence strength, not a calibrated probability of causation or proof that a hypothesis is correct.
+
+The recommendation engine does not independently invent or recalculate confidence.
+
+### Risk
+
+Risk represents the operational risk associated with the proposed strategy.
+
+It is obtained from the predefined strategy catalog.
+
+### Impact
+
+Impact represents the potential service impact of the strategy.
+
+It is also obtained from catalog metadata.
+
+### Expected Impact
+
+Each recommendation includes a qualified expected-impact description.
+
+Potential improvements are not guaranteed.
+
+---
+
+## 10. Structured Remediation Plan
+
+The plan builder converts the generated recommendations into a structured remediation plan.
+
+Main functions:
+
+- `build_remediation_plan(rca_result)`
+- `build_remediation_plan_response(rca_result)`
+
+### Plan information
+
+The plan contains:
+
+- Incident ID.
+- Evidence status.
+- Investigation status.
+- Plan status.
+- Recommendation list.
+- RCA limitations.
+
+### Plan statuses
+
+| Plan Status | Condition |
+|---|---|
+| `NO_RECOMMENDATIONS` | No recommendations were generated. |
+| `INVESTIGATION_REQUIRED` | All recommendations require investigation. |
+| `RECOMMENDATIONS_AVAILABLE` | At least one remediation recommendation is available. |
+
+The plan builder preserves the original recommendation order and deduplicates limitations while retaining their order.
+
+### Response disclaimer
+
+The remediation plan response communicates that recommendations are advisory only.
+
+It explicitly states that:
+
+- No remediation action has been executed or authorized.
+- Policy validation is required.
+- Human approval is required before execution.
+
+---
+
+## 11. RCA Execution Service Integration
+
+P3.1 is integrated with the existing RCA execution service.
+
+Modified files:
+
+- `backend/app/telemetry/rca_api_schemas.py`
+- `backend/app/telemetry/rca_execution_service.py`
+
+### Response schema integration
+
+The RCA analysis response now includes an optional remediation plan:
+
+`remediation_plan: RemediationPlanResponse | None = None`
+
+The optional field maintains compatibility with existing response construction and older results that do not contain a remediation plan.
+
+### Execution service flow
+
+```text
+execute_rca_analysis()
+        |
+        v
+Build Incident Evidence
+        |
+        v
+Rank Root Causes
+        |
+        v
+Generate RCA Explanations
+        |
+        v
+Build Remediation Plan
+        |
+        v
+Return RCAAnalysisResponse
+        |
+        +----------------------+
+        |                      |
+        v                      v
+   RCA API Response       RCA Worker
+                               |
+                               v
+                       JSON Serialization
+                               |
+                               v
+                       Persist Job Result
+```
+
+The remediation plan is generated after RCA ranking and explanation generation.
+
+### Synchronous API
+
+The existing RCA API receives the structured remediation plan through the shared execution-service response.
+
+### Asynchronous worker
+
+The RCA worker receives the same response, serializes it using:
+
+`result.model_dump(mode="json")`
+
+The serialized job result preserves the remediation plan and its execution boundary.
+
+No separate remediation execution lifecycle was introduced.
+
+---
+
+## 12. Safety and Execution Boundaries
+
+P3.1 is strictly a recommendation-only component.
+
+### Prohibited operations
+
+P3.1 does not:
+
+- Execute shell commands.
+- Restart services or containers.
+- Modify Docker or Kubernetes resources.
+- Change cloud infrastructure.
+- Modify application configuration.
+- Perform automatic scaling.
+- Execute database changes.
+- Bypass policy validation.
+- Bypass human approval.
+- Mark recommendations as executed.
+
+### Execution status
+
+Every generated recommendation begins with:
+
+`NOT_EXECUTED`
+
+This status is preserved through structured plan construction and API/worker serialization.
+
+### Downstream safety workflow
+
+```text
+P3.1 Recommendation
+        |
+        v
+P3.2 Policy and Safety Validation
+        |
+        v
+P3.3 Human Approval Workflow
+        |
+        v
+P3.4 Controlled Remediation Execution
+        |
+        v
+P3.5 Post-Remediation Health Checks
+        |
+        v
+P3.6 Rollback Support
+        |
+        v
+P3.7 Audit Logging
+```
+
+P3.1 does not authorize or execute any of these downstream operations.
+
+---
+
+## 13. Testing and Verification
+
+P3.1 was verified using focused unit tests, integration tests, and full project regression testing.
+
+### 13.1 Remediation Unit Tests
+
+Test files:
+
+- `tests/test_remediation_assessor.py`
+- `tests/test_remediation_plan_builder.py`
+- `tests/test_remediation_recommender.py`
+
+Command:
+
+```powershell
+$testFiles = (Get-ChildItem .\tests -File -Filter "test_remediation*.py").FullName
+python -m pytest -v $testFiles
+```
+
+Result:
+
+**27 passed in 0.54s**
+
+### 13.2 RCA Integration Tests
+
+Test files:
+
+- `tests/test_rca_execution_service.py`
+- `tests/test_rca_api.py`
+- `tests/test_rca_worker.py`
+
+Command:
+
+```powershell
+python -m pytest -v `
+    .\tests\test_rca_execution_service.py `
+    .\tests\test_rca_api.py `
+    .\tests\test_rca_worker.py
+```
+
+Result:
+
+**16 passed, 2 warnings in 3.94s**
+
+### 13.3 Worker Serialization Verification
+
+The worker test verifies that:
+
+- The remediation plan is included in the serialized result.
+- The plan status is preserved.
+- Recommendation execution status remains `NOT_EXECUTED`.
+- The safety disclaimer is preserved.
+- Existing worker retry and ownership behavior remains intact.
+
+Worker test result:
+
+**5 passed in 2.87s**
+
+### 13.4 Full Project Regression
+
+Command:
+
+```powershell
+python -m pytest -v
+```
+
+Final result:
+
+| Metric | Result |
+|---|---:|
+| Tests passed | 335 |
+| Failed | 0 |
+| Warnings | 6 |
+| Execution time | 22.79 seconds |
+
+**Full regression status: PASSED**
+
+The initial full-suite run was performed without the required infrastructure running and reported failures. After starting the required infrastructure, the full suite passed.
+
+The six warnings remain recorded for future dependency and test maintenance.
+
+---
+
+## 14. Implementation Limitations
+
+The following limitations are intentionally retained:
+
+1. Recommendation priority remains `UNASSIGNED` until reliable incident severity is available.
+2. Strategy classification is deterministic and based on predefined phrase matching.
+3. Unsupported and ambiguous categories require further investigation.
+4. Confidence is inherited from RCA and is not a probability of causation.
+5. Risk and impact are catalog-based assessments, not real-time operational measurements.
+6. Expected impact is not guaranteed.
+7. No remediation execution or authorization occurs in P3.1.
+8. The strategy catalog currently supports five predefined categories.
+
+These limitations prevent the recommendation engine from claiming more certainty or capability than the underlying RCA evidence supports.
+
+---
+
+## 15. Final Milestone Status
+
+| Implementation Step | Status |
+|---|---|
+| P3.1.1 Requirements and Contracts | Completed |
+| P3.1.2 Strategy Catalog | Completed |
+| P3.1.3 Candidate Classification | Completed |
+| P3.1.4 Recommendation Generation | Completed |
+| P3.1.5 Priority, Confidence, Risk and Impact Assessment | Completed |
+| P3.1.6 Structured Remediation Plan | Completed |
+| P3.1.7 RCA Execution Service Integration | Completed |
+| P3.1.8 Unit-Test Verification | Completed |
+| P3.1.9 API and Worker Integration Verification | Completed |
+| P3.1.10 Full Regression Testing | Completed |
+| P3.1.11 Documentation | Completed upon saving and verifying this document |
+| P3.1.12 Formal Closeout | Pending |
+
+### Final Outcome
+
+P3.1 establishes the remediation recommendation layer in TraceRCA AI.
+
+The system can now transform structured RCA findings into categorized, risk-assessed, evidence-linked remediation recommendations and structured remediation plans.
+
+The recommendations are integrated into both synchronous and asynchronous RCA workflows.
+
+The implementation preserves RCA evidence and confidence semantics, handles unsupported and ambiguous findings conservatively, and maintains a strict separation between recommendation and execution.
+
+**P3.1 implementation and regression verification are successful. Formal milestone closeout remains subject to final project documentation and progress-tracker verification.**
+
+---
+
+**Next Milestone:** P3.2 — Policy and Safety Validation
+
+**Part 3:** Auto-Healing and Production
+
+
+# 16. P3.3 — Human Approval Workflow
+
+## 16.1 Objective
+
+P3.3 implements the human approval layer between policy validation and controlled remediation execution.
+
+Its purpose is to ensure that eligible remediation recommendations cannot proceed without an explicit, authorized human decision.
+
+The approval workflow is persistent and maintains a separate lifecycle from remediation execution.
+
+## 16.2 Approval Data Model
+
+The approval workflow introduces the `RemediationApprovalRequest` database model.
+
+The model records:
+
+- Approval request identifier
+- Incident identifier
+- Recommendation identifier
+- Policy validation identifier
+- Policy version
+- Approval status
+- Request timestamp
+- Expiration timestamp
+- Decision timestamp
+- Approver subject
+- Decision reason
+- Execution authorization state
+- Execution status
+
+The database migration creates the `remediation_approval_requests` table.
+
+Migration revision:
+
+`5b7b891392d0`
+
+## 16.3 Approval State Machine
+
+The workflow supports five approval states:
+
+| State | Meaning |
+|---|---|
+| `PENDING` | Awaiting a human decision |
+| `APPROVED` | Approved by an authorized approver |
+| `REJECTED` | Rejected by an authorized approver |
+| `EXPIRED` | Approval deadline has passed |
+| `CANCELLED` | Request has been cancelled |
+
+Only pending requests can transition.
+
+Approved, rejected, expired, and cancelled requests are terminal states.
+
+The state machine validates transitions and rejects invalid or repeated decisions.
+
+## 16.4 Approver Authorization
+
+The approval authorization contract introduces:
+
+- `ApprovalPrincipal`
+- `APPROVAL_PERMISSION`
+- `ApprovalAuthorizationError`
+- `authorize_approval_decision()`
+
+The required permission is:
+
+`remediation:approve`
+
+The authorization contract rejects:
+
+- Missing principals
+- Untrusted identity objects
+- Empty approver subjects
+- Principals without the required permission
+
+A trusted authentication provider is not yet integrated.
+
+Consequently, public approval decision endpoints are intentionally not exposed.
+
+## 16.5 Approval and Rejection Handling
+
+The approval service applies authorized decisions to pending requests.
+
+It records:
+
+- Decision status
+- Decision timestamp
+- Approver subject
+- Optional decision reason
+
+It also preserves the non-execution guarantees.
+
+An approval decision does not execute a remediation action.
+
+## 16.6 Expiration Handling
+
+Approval requests have a configurable expiration period.
+
+The default expiration duration is 30 minutes.
+
+The permitted duration is between 1 minute and 10,080 minutes.
+
+The expiration service:
+
+1. Checks the request expiration timestamp.
+2. Determines whether the request is still pending.
+3. Transitions expired pending requests to `EXPIRED`.
+4. Prevents expired requests from being approved.
+5. Preserves terminal states.
+6. Keeps execution authorization disabled.
+
+All expiration comparisons require timezone-aware timestamps.
+
+## 16.7 Duplicate and Conflicting Decision Prevention
+
+The persistence layer prevents duplicate approval requests using a database uniqueness constraint on:
+
+- `recommendation_id`
+- `validation_id`
+
+Concurrent approval and rejection decisions are protected through database transaction locking using `SELECT ... FOR UPDATE`.
+
+Only one conflicting decision can successfully transition a pending request.
+
+## 16.8 RCA Approval Integration
+
+The internal orchestration service is implemented in:
+
+`backend/app/telemetry/remediation_approval_integration.py`
+
+The service consumes the server-generated RCA response and identifies recommendations with the policy decision:
+
+`ELIGIBLE_FOR_APPROVAL`
+
+It excludes:
+
+- `BLOCKED`
+- `INVESTIGATION_ONLY`
+
+It validates incident and recommendation consistency before creating approval requests.
+
+Client-supplied recommendation identifiers, validation identifiers, and policy versions are not accepted as the source of approval data.
+
+This service is internal and is not exposed through a public approval API.
+
+## 16.9 Security and Execution Separation
+
+P3.3 maintains the following safety guarantees:
+
+| Property | Required Value |
+|---|---|
+| Human approval required | `True` |
+| Execution authorized | `False` |
+| Execution status | `NOT_EXECUTED` |
+
+Approval is not equivalent to execution authorization.
+
+No infrastructure changes or remediation commands are executed during P3.3.
+
+## 16.10 Test Verification
+
+Focused test files:
+
+- `tests/test_remediation_approval_state_machine.py`
+- `tests/test_remediation_approval_auth.py`
+- `tests/test_remediation_approval_service.py`
+- `tests/test_remediation_approval_expiration.py`
+- `tests/test_remediation_approval_persistence.py`
+- `tests/test_remediation_approval_integration.py`
+
+Combined verification command:
+
+```powershell
+python -m pytest `
+  tests/test_remediation_approval_state_machine.py `
+  tests/test_remediation_approval_auth.py `
+  tests/test_remediation_approval_service.py `
+  tests/test_remediation_approval_expiration.py `
+  tests/test_remediation_approval_persistence.py `
+  tests/test_remediation_approval_integration.py `
+  -v
+```
+
+Result:
+
+**56 passed in 3.49s**
+
+Full project regression command:
+
+```powershell
+python -m pytest -q
+```
+
+Final result:
+
+| Metric | Result |
+|---|---:|
+| Tests passed | 411 |
+| Failed | 0 |
+| Warnings | 6 |
+| Execution time | 23.40 seconds |
+
+**Full regression status: PASSED**
+
+The six warnings are recorded for future dependency and datetime deprecation maintenance.
+
+## 16.11 Implementation Limitations
+
+1. A trusted authentication provider has not yet been integrated.
+2. Public approval and rejection endpoints remain deferred.
+3. The approval integration service is currently internal orchestration.
+4. Approval does not authorize or execute remediation.
+5. Actual controlled execution is deferred to P3.4.
+
+## 16.12 Formal Milestone Closeout
+
+P3.3 implements persistent human approval requests, approval state transitions, authorization contracts, decision handling, expiration, duplicate prevention, and internal RCA integration.
+
+All 56 focused approval tests passed.
+
+The complete project regression passed with 411 tests and zero failures.
+
+The absence of a trusted authentication provider is explicitly documented. Public approval decision endpoints remain disabled until that dependency is integrated.
+
+**P3.3 — Human Approval Workflow: IMPLEMENTATION AND REGRESSION VERIFICATION COMPLETE**
+
+**Next Milestone: P3.4 — Controlled Remediation Execution**
+
+---
+
+**Part 3 — Auto-Healing and Production**
+
+| Milestone | Status |
+|---|---|
+| P3.1 — Remediation Recommendation Engine | Complete |
+| P3.2 — Policy and Safety Validation | Complete |
+| P3.3 — Human Approval Workflow | Implementation and regression complete |
+| P3.4 — Controlled Remediation Execution | Planned |
+| P3.5 — Post-Remediation Health Checks | Planned |
+| P3.6 — Rollback Support | Planned |
+| P3.7 — Audit Logging | Planned |
+| P3.8 — Production Deployment Hardening | Planned |

@@ -12,3 +12,4 @@ redis
 opentelemetry-api
 opentelemetry-sdk
 opentelemetry-exporter-otlp
+PyJWT[crypto]>=2.15,<3

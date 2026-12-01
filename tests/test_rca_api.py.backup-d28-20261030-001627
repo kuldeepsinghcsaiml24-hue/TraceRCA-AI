@@ -1,0 +1,196 @@
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+
+from backend.app.api.routes import rca as rca_route
+from backend.app.db.database import get_db
+from backend.app.main import app
+from backend.app.telemetry.incident import IncidentContext, IncidentEvidence
+from backend.app.telemetry.rca_api_schemas import RCAAnalysisResponse
+from backend.app.telemetry.rca_explainer import explain_root_causes
+from backend.app.telemetry.rca_models import (
+    CONFIDENCE_DIMENSIONS,
+    EvidenceConfidenceAssessment,
+    RCACandidate,
+    RCAResult,
+)
+
+
+client = TestClient(app)
+
+
+async def override_get_db():
+    yield None
+
+
+def valid_payload():
+    return {
+        "incident_id": "11111111-1111-4111-8111-111111111111",
+        "service_name": "order-service",
+        "start_time": "2026-10-26T09:38:17+00:00",
+        "end_time": "2026-10-26T09:38:24+00:00",
+    }
+
+
+def test_rca_endpoint_returns_structured_analysis(monkeypatch):
+    incident = IncidentContext.model_validate(valid_payload())
+    evidence = IncidentEvidence(incident=incident)
+    analysis = RCAResult(
+        incident_id=incident.incident_id,
+        evidence_status="NONE",
+        investigation_status="INSUFFICIENT_EVIDENCE",
+        limitations=["No telemetry evidence was available."],
+    )
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    monkeypatch.setattr(
+        rca_route,
+        "execute_rca_analysis",
+        AsyncMock(
+            return_value=RCAAnalysisResponse(
+                incident_id=incident.incident_id,
+                evidence=evidence,
+                root_cause_analysis=analysis,
+                explanations=explain_root_causes(evidence, analysis),
+                disclaimer=(
+                    "Rankings are heuristic hypotheses, not calibrated "
+                    "probabilities or proof of causation."
+                ),
+            )
+        ),
+    )
+
+    try:
+        response = client.post("/rca/analyze", json=valid_payload())
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["incident_id"] == str(incident.incident_id)
+    assert body["root_cause_analysis"]["investigation_status"] == (
+        "INSUFFICIENT_EVIDENCE"
+    )
+    assert body["root_cause_analysis"]["candidates"] == []
+    assert "not calibrated probabilities" in body["disclaimer"]
+
+
+def test_rca_endpoint_rejects_invalid_incident_window():
+    payload = valid_payload()
+    payload["end_time"] = "2026-10-26T09:38:17+00:00"
+
+    response = client.post("/rca/analyze", json=payload)
+
+    assert response.status_code == 422
+
+
+def test_rca_endpoint_hides_unexpected_internal_errors(monkeypatch):
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    monkeypatch.setattr(
+        rca_route,
+        "execute_rca_analysis",
+        AsyncMock(side_effect=RuntimeError("internal test failure")),
+    )
+
+    try:
+        response = client.post("/rca/analyze", json=valid_payload())
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Root cause analysis failed."
+    assert "internal test failure" not in response.text
+
+
+
+def test_rca_endpoint_serializes_candidate_confidence_assessment(monkeypatch):
+    incident = IncidentContext.model_validate(valid_payload())
+    evidence = IncidentEvidence(incident=incident)
+
+    assessment = EvidenceConfidenceAssessment(
+        evidence_quality={name: None for name in CONFIDENCE_DIMENSIONS},
+        confidence_score=0.0,
+        confidence_level="LOW",
+        confidence_limitations=["No assessable evidence dimensions."],
+    )
+    candidate = RCACandidate(
+        service_name="order-service",
+        hypothesis="The order service may be responsible.",
+        ranking_score=42.0,
+        confidence_assessment=assessment,
+    )
+    analysis = RCAResult(
+        incident_id=incident.incident_id,
+        evidence_status="PARTIAL",
+        candidates=[candidate],
+        investigation_status="CANDIDATES_FOUND",
+        limitations=["Confidence is based on currently available evidence."],
+    )
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, override_get_db)
+    monkeypatch.setattr(
+        rca_route,
+        "execute_rca_analysis",
+        AsyncMock(
+            return_value=RCAAnalysisResponse(
+                incident_id=incident.incident_id,
+                evidence=evidence,
+                root_cause_analysis=analysis,
+                explanations=explain_root_causes(evidence, analysis),
+                disclaimer=(
+                    "Rankings are heuristic hypotheses, not calibrated "
+                    "probabilities or proof of causation."
+                ),
+            )
+        ),
+    )
+
+    try:
+        response = client.post("/rca/analyze", json=valid_payload())
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 200
+    body = response.json()
+    candidates = body["root_cause_analysis"]["candidates"]
+    assert len(candidates) == 1
+
+    serialized_candidate = candidates[0]
+    serialized_assessment = serialized_candidate["confidence_assessment"]
+
+    assert serialized_candidate["service_name"] == "order-service"
+    assert serialized_assessment["confidence_score"] == 0.0
+    assert serialized_assessment["confidence_level"] == "LOW"
+    assert set(serialized_assessment["evidence_quality"]) == set(
+        CONFIDENCE_DIMENSIONS
+    )
+    assert serialized_assessment["confidence_limitations"] == [
+        "No assessable evidence dimensions."
+    ]
+
+    explanations = body["explanations"]
+    assert explanations["incident_id"] == str(incident.incident_id)
+    assert len(explanations["candidate_explanations"]) == 1
+
+    explanation = explanations["candidate_explanations"][0]
+    assert explanation["service_name"] == "order-service"
+    assert explanation["hypothesis"] == (
+        "The order service may be responsible."
+    )
+    assert explanation["ranking_score"] == 42.0
+    assert "interpretation" in explanation
+    assert "limitations" in explanation
+
+    graph_context = explanation["graph_context"]
+    assert graph_context["topology_available"] is False
+    assert graph_context["candidate_relationship"] == "INCIDENT_SERVICE"
+
+    graph_evidence = graph_context["candidate_graph_evidence"]
+    assert graph_evidence["status"] == "TOPOLOGY_UNAVAILABLE"
+    assert graph_evidence["path_services"] == []
+    assert graph_evidence["path_edges"] == []
+
+    graph_interpretation = graph_context["interpretation"]
+    assert "Topology was unavailable" in graph_interpretation
+    assert "could not be checked" in graph_interpretation
+
