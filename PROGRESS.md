@@ -72,4 +72,27 @@ Output: trace, log, and metric ingestion; persistent storage; normalized events;
 
 Final verification (2026-10-12): 112 full tests and 18 focused ingestion/topology tests passed; dashboard showed three services and two dependencies (synthetic api-gateway → demo-payment-service); Neo4j upsert regression verified (one node per service, earliest first_seen, latest last_seen preserved).
 
-Part 1 limitations (synthetic spans, unverified real HTTP tracing) were addressed by Phase A1.
+Part 1 limitations (synthetic spans, unverified real HTTP tracing) were addressed by Phase A1. 3. Part 2 — AI Root Cause Intelligence
+
+Status: D2.1–D2.8 complete
+
+Milestone	Description	Status
+D2.1	RCA Backend Foundation	Complete
+D2.2	Incident and Event Correlation	Complete
+D2.3	Service Dependency Graph Integration	Complete
+D2.4	Temporal Analysis	Complete
+D2.5	Causal Inference and Root-Cause Ranking	Complete
+D2.6	Evidence and Confidence Scoring	Complete
+D2.7	Graph RAG and Explanations	Complete
+D2.8	RCA API and Asynchronous Job Processing	Complete
+
+A topology API (GET /dashboard/topology) was also delivered during Part 2 and is not a separate roadmap milestone. It returns service nodes and edges from Neo4j, returns HTTP 503 when Neo4j is unavailable, and was verified live (HTTP 200, 4 services, 2 dependencies; 3 focused and 13 regression tests passed). Earlier notes labelled it "D2.4"; that label is retired so that D2.4 = Temporal Analysis matches the original plan.
+
+3.1 Key decisions carried forward
+Decision	Detail
+Incident time validation	IncidentContext rejects equal or reversed windows, naive timestamps, and whitespace-only service names
+Evidence completeness	AVAILABLE: useful evidence retrieved. PARTIAL: some evidence, but an expected source failed. NONE: no usable evidence. Empty correlations or topology alone are not a retrieval failure
+Correlation ≠ causation	Correlation strengths describe rule quality, not causal confidence; ranking evaluates hypotheses separately
+Provenance	Original event_id and correlation IDs are preserved so diagnoses stay traceable
+Candidates	Remain HYPOTHESIS unless a separate verification mechanism justifies otherwise
+Scoring	Rule-based, explainable score (no ML before controlled-fault data). Scores are ranking scores, not calibrated probabilities
