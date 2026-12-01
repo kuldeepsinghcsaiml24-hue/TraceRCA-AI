@@ -518,3 +518,314 @@ Persistence	4 passed
 Integration	11 passed
 Combined P3.3	56 passed
 Full regression	411 passed, 6 warnings in 23.40 s
+Boundaries: approval does not execute or independently authorize remediation; execution_authorized = False; NOT_EXECUTED.
+
+6.6 P3.4 — Controlled Remediation Execution: COMPLETE
+Step	Scope	Status
+P3.4.1	Architecture Inspection	Complete
+P3.4.2	Execution Models and Lifecycle Contracts	Complete
+P3.4.3	Execution Persistence Model and Migration	Complete
+P3.4.4	Execution Persistence Service (linkage, uniqueness, idempotency)	Complete
+P3.4.5	Execution Authorization Gate	Complete
+P3.4.6	Handler Registry and Controlled Execution	Complete
+
+Lifecycle: PENDING → AUTHORIZED → RUNNING → SUCCEEDED / FAILED; cancellation from PENDING and AUTHORIZED.
+
+Safety controls
+
+Approval is necessary but not sufficient; remediation:execute required.
+Approval status, expiry, authorization metadata and policy version validated; snapshot checked; active policy re-evaluated.
+Immutable allowlisted handler registry; no client registration.
+RUNNING committed before handler invocation; no row locks held during execution.
+Failures persisted with bounded generic errors; no automatic retries; concurrent attempts cannot double-invoke.
+No shell commands, Python execution, real restarts or infrastructure changes.
+
+Registry: SERVICE_AVAILABILITY_RECOVERY → simulated_service_recovery (deterministic simulation).
+
+Verification	Result
+P3.4 focused	55 passed
+Full regression	466 passed, 6 warnings in 15.69 s
+Alembic check	No new upgrade operations detected
+
+Open: crash recovery for executions left in RUNNING needs an explicit reconciliation design and must not silently retry.
+
+6.7 P3.5 — Post-Remediation Health Checks: COMPLETE
+
+Detailed records exist for P3.5.3–P3.5.6. P3.5.1–P3.5.2 are recorded as complete in the P3.5.6 closeout; their detailed entries are not preserved in this tracker.
+
+P3.5.3 — Baseline Health Evidence Collection: COMPLETE
+backend/app/telemetry/health_baseline_collector.py — collect_baseline_health_evidence().
+Window: default 15 min, range 1–1440 min; interval [window_start, execution.started_at).
+Validates execution, approval linkage, references and authorization snapshot; derives affected service from the approved recommendation.
+Measurements: classified span count, error spans, error rate, average and P95 duration; metrics grouped by name (count, average, latest). Logs not used as primary quantitative signal.
+Classification: AVAILABLE, PARTIAL, INSUFFICIENT.
+Tests: tests/test_health_baseline_collector.py (11 passed), tests/test_health_baseline_integration.py (1 passed).
+Full regression: 495 passed, 11 warnings in 14.50 s. Alembic: no new operations.
+P3.5.4 — Post-Remediation Health Evidence Collection: COMPLETE
+backend/app/telemetry/health_post_remediation_collector.py — collect_post_remediation_health_evidence().
+Only for SUCCEEDED executions with timezone-aware completed_at.
+Window (completed_at, completed_at + window_minutes], default 15 min, 1–1440; rejected until the window has fully elapsed.
+Read-only; same measurements and classification as baseline.
+Tests: unit 10 passed, PostgreSQL integration 1 passed.
+Full regression (python -m pytest -v): 506 passed, 17 warnings in 14.65 s. Alembic: no new operations.
+P3.5.5 — Health Comparison and Recovery Assessment: COMPLETE
+backend/app/telemetry/health_comparison_schemas.py, health_comparison.py; tests/test_health_comparison.py.
+Relative comparison of error rate, average latency, P95 latency; metric directions LOWER_IS_BETTER, HIGHER_IS_BETTER, UNKNOWN (UNKNOWN → NOT_CLASSIFIED, excluded from overall status).
+Outcomes: IMPROVED, WORSENED, UNCHANGED, UNAVAILABLE, NOT_CLASSIFIED.
+Overall: HEALTHY (all three comparable, no regression, complete evidence), DEGRADED, UNHEALTHY (all three worsen with complete evidence), INSUFFICIENT_DATA.
+Handles missing measurements, partial evidence, zero baselines, mismatched services, overlapping windows.
+Focused: 53 passed, 11 warnings. Full regression: 519 passed, 17 warnings in 14.03 s. Migration head 09ab1c209b15.
+P3.5.6 — Verification Result Persistence: COMPLETE
+backend/app/db/health_verification.py, backend/app/telemetry/health_verification_persistence.py; tests test_health_verification_persistence.py, test_health_verification_persistence_edges.py.
+Table health_verification_records: FK to execution (ON DELETE RESTRICT), unique uq_health_verification_execution, status checks, indexes on incident, status, evaluation time.
+Only successful executions; linkage and snapshot validated; identical retries idempotent; conflicting results rejected; rollback on failure.
+Migration a593b512207c (parent 09ab1c209b15).
+Focused P3.5: 59 passed, 11 warnings. Full regression: 525 passed, 17 warnings in 18.42 s.
+
+Interpretation: HEALTHY means no observed regression against the collected baseline under these rules. It does not prove absolute production health or SLO compliance.
+
+6.8 P3.6 — Rollback Support: COMPLETE
+
+Objective: separate, controlled, human-authorized rollback lifecycle for successful executions whose health verification is DEGRADED or UNHEALTHY. The original execution and its health verification remain immutable.
+
+Step	Scope	Status
+P3.6.1	Architecture Inspection	Complete
+P3.6.2.1	Rollback Architecture and Design	Complete
+P3.6.2.2	Rollback Schemas (remediation_rollback_schemas.py) — 15 tests	Complete
+P3.6.2.3	Rollback State Machine (remediation_rollback_state_machine.py) — 20 tests	Complete
+P3.6.2.4	Rollback Database Model (backend/app/db/remediation_rollback.py) — 9 tests	Complete
+P3.6.2.5	Migration aaee4c698063 (parent a593b512207c)	Complete
+P3.6.3.1	Eligibility Assessment (remediation_rollback_eligibility.py) — 12 tests	Complete
+P3.6.3.2	Rollback Authorization (remediation_rollback_authorization.py) — 8 unit + 8 integration	Complete
+P3.6 remaining	Persistence orchestration, controlled compensation execution, result persistence, failure handling, idempotency and concurrency verification	Complete
+
+Lifecycle: PENDING → AUTHORIZED / CANCELLED; AUTHORIZED → RUNNING / CANCELLED; RUNNING → SUCCEEDED / FAILED.
+
+Eligibility: original execution SUCCEEDED with timezone-aware completion; valid approval/execution linkage and snapshot; persisted verification DEGRADED or UNHEALTHY; allowlisted, consistent compensation handler; no existing rollback. Eligibility is read-only and does not authorize.
+
+Authorization: dedicated remediation:rollback permission (independent of approve/execute); trusted principal; rollback PENDING; linkage, verification and snapshot revalidated; locks taken in order execution → rollback → verification; persists authorizing principal and timestamp.
+
+Execution: dedicated compensation handler registry; RUNNING persisted before invocation; success/failure persisted; no automatic retries; health revalidated immediately before execution (rollback rejected if health recovered); simulation-only handler.
+
+Tests: test_remediation_rollback_schemas.py, _state_machine.py, _model.py, _eligibility.py, _authorization.py, _authorization_integration.py, _persistence.py, _execution_service.py.
+
+Final P3.6 regression: 84 passed in 9.75 s.
+
+Verified scenarios: successful authorization and execution; persisted success and failure; unauthorized/pending execution rejection; duplicate execution prevention; repeated authorization rejection; concurrent authorization protection; health recovery blocking execution; simulation-only execution.
+
+Out of scope: real infrastructure restoration, automatic retries, interrupted-execution recovery.
+
+6.9 P3.7 — Audit Logging: NOT STARTED
+
+Planned: audit events for recommendations, policy decisions, approval requests/decisions, execution authorization and lifecycle, health verification, rollback request/authorization/execution, failures and cancellations; actor and timestamp attribution; correlation IDs; structured persistence; integrity and access controls; retrieval and verification; tests and closeout. Audit records must not expose secrets or credentials.
+
+6.10 P3.8 — Production Deployment Hardening: NOT STARTED
+
+Planned: production configuration; secrets management; API security; network and service access restrictions; database security and migration readiness; Redis and Neo4j operational configuration; container and deployment hardening; health and readiness checks; logging and monitoring; resilience; resource limits and timeouts; operational recovery procedures; deployment documentation; security and integration testing; final production-readiness assessment.
+
+Trusted authentication and authorization integration, originally listed here, was delivered by Phase 1 (§6.12).
+
+Real infrastructure-changing remediation must remain disabled until its execution, authorization, verification and rollback controls are explicitly designed, secured and tested.
+
+6.11 Remediation API Integration: COMPLETE
+
+(Recorded earlier as "Part 1 — Backend API Integration".)
+
+Step	Description	Status
+1.1	Inspect remediation services and persistence	Complete
+1.2	Inspect schemas and API contracts	Complete
+1.3	Recommendation API integration	Complete
+1.4	Approval API implementation	Complete
+1.5	Execution API implementation	Complete
+1.6	Health verification API implementation	Complete
+1.7	Rollback API implementation	Complete
+1.8	FastAPI router registration	Complete
+1.9	API integration tests	Complete
+
+Verification: focused API tests 20 passed; full regression 629 passed, 17 warnings, 0 failures; all 13 remediation routes verified in OpenAPI; routes failed closed (HTTP 503) until trusted authentication was integrated in Phase 1.
+
+6.12 Phase 1 — Trusted Authentication and Authorization: COMPLETE
+Milestone	Description	Status
+P1.1	(detailed record not preserved in this tracker)	Complete
+P1.2	Trusted Token Verification	Complete
+P1.3	Principal Construction and Permission Authorization	Complete
+P1.4	Remediation API Integration and Resource-Level Authorization	Complete
+P1.5	Security Regression and Abuse Testing	Complete
+P1.6	Documentation and Security Closeout	Complete
+P1.2 — Trusted Token Verification
+backend/app/core/supabase_auth.py; PyJWT with cryptographic support.
+ES256 only; keys resolved via configured Supabase JWKS with caching/refresh (PyJWKClient).
+Validates signature, issuer, audience, expiration and UUID subject; rejects malformed tokens, unsupported algorithms, missing kid, invalid signatures and unknown keys.
+Distinguishes invalid credentials from unavailable key verification; fails closed on incomplete configuration.
+Returns immutable VerifiedSupabaseIdentity only after verification.
+Tests: tests/test_supabase_auth.py 15 passed. Full regression: 644 passed, 17 warnings. py_compile and compileall passed.
+No live key-rotation exercise performed.
+P1.3 — Principal Construction and Permission Authorization
+backend/app/core/remediation_principal.py; tests/test_remediation_principal.py.
+Builds ApprovalPrincipal only from VerifiedSupabaseIdentity and a server-side UUID operator allowlist; fails closed on missing/empty/malformed allowlist; immutable frozenset permissions.
+Operator permissions: remediation:read, remediation:approve, remediation:execute, remediation:rollback (single trusted operator, ADR-001; no separation of duties).
+Focused: 33 passed in 2.54 s. Full regression: 655 passed, 17 warnings in 52.76 s.
+P1.4 — Remediation API Integration and Resource-Level Authorization
+backend/app/api/dependencies/remediation_auth.py; integrated into remediation_approvals.py, remediation_executions.py, remediation_rollbacks.py, remediation_health.py. Placeholder require_trusted_* dependencies removed.
+API Operation	Required Permission
+Create / decide approval	remediation:approve
+Create / authorize / execute remediation	remediation:execute
+Create health verification	remediation:execute
+Create / authorize / execute rollback	remediation:rollback
+Read approval, execution, health verification, rollback	remediation:read
+Focused: 53 passed. Full regression: 655 passed, 17 warnings in 26.71 s.
+Resource scope: single trusted operator; no multi-tenant ownership.
+P1.5 — Security Regression and Abuse Testing
+tests/test_remediation_auth_dependencies.py: missing Bearer → 401 with challenge; invalid token → 401; non-allowlisted → 403; auth/JWKS/operator configuration failures → 503; permissions independently enforced; client identity dictionaries rejected.
+Focused: 16 passed. Full regression: 671 passed, 17 warnings in 25.20 s. Mocked auth boundaries; no live remediation.
+P1.6 — Documentation and Security Closeout
+Updated docs/architecture/ADR-001-trusted-authentication-and-authorization.md (ES256, issuer/audience, JWKS, rotation, allowlist, permissions, single-operator limitation).
+README security boundaries and authentication section updated; .env.example contains required Supabase variables; no secrets in documentation.
+git diff --check: no whitespace errors (line-ending warnings only).
+
+Remaining limitations: single trusted operator; no separation of duties; no multi-user ownership or tenant isolation; operator UUID allowlist must be configured before use.
+
+6.13 Phase 2 — Generic Recovery Architecture: COMPLETE (2026-11-28)
+Milestone	Description	Status
+P2.1	(detailed record not preserved in this tracker)	Complete
+P2.2	Recovery Domain Contracts	Complete
+P2.3	Service Capability Registry	Complete
+P2.4	Recovery Adapter Interface	Complete
+P2.5	Adapter Registry and Resolution	Complete
+P2.6	Recovery Execution Orchestration Boundary	Complete
+P2.7	Reliability and Safety Controls	Complete
+P2.8	Regression, Documentation and Closeout	Complete
+P2.2 — Recovery Domain Contracts
+
+RecoveryRequest, RecoveryExecutionContext, RecoveryCapability, RecoveryResult, RecoveryStatus, RecoveryOutcome, RecoveryError, RecoveryErrorCategory, RecoveryTimeoutConfig, RecoveryExecutionMetadata. Tests: tests/test_recovery_domain_schemas.py — 73 passed in 1.22 s (step 7 validation: 16/16). Contracts do not authorize or execute; retryability metadata does not authorize retries.
+
+P2.3 — Service Capability Registry
+
+backend/app/telemetry/recovery_capability_registry.py — immutable ServiceCapabilityRegistration, instance-scoped thread-safe RecoveryCapabilityRegistry, atomic registration, deterministic lookup, explicit exceptions, no silent replacement. Docs: docs/architecture/recovery-capability-registry.md. Focused 16 passed; recovery + remediation regression 116 passed.
+
+P2.4 — Recovery Adapter Interface
+
+Async RecoveryAdapter interface with stable IDs, declared capabilities, request and precondition validation, standardized RecoveryResult (optional adapter_id, backward compatible), declaration and result-identity validation. Docs: docs/architecture/recovery-adapter-interface.md. Focused 15 passed; combined 104; compatibility regression 131 passed.
+
+P2.5 — Adapter Registry and Resolution
+
+backend/app/telemetry/recovery_adapter_registry.py, tests/test_recovery_adapter_registry.py, docs/architecture/recovery-adapter-registry.md. Thread-safe deterministic resolution by service and capability; duplicate, missing and ambiguous handling; compatibility and snapshot validation. Focused 15 passed; combined 119 passed. Open: git diff --check reported trailing whitespace in PROGRESS.md; this reconciled version should clear it — re-run the check to confirm.
+
+P2.6 — Recovery Execution Orchestration Boundary
+
+backend/app/telemetry/recovery_orchestration_service.py, tests/test_recovery_orchestration_service.py, docs/architecture/recovery-orchestration-service.md. Validates trusted context against request; injected registries; precondition validation; bounded timeout; result identity validation; sanitized structured failures; cancellation propagated without claiming absence of side effects. Not yet wired into the existing handler (no trusted strategy-to-capability mapping). Focused 9 passed; combined 173 passed.
+
+P2.7 — Reliability and Safety Controls
+
+Reused timeout config; no automatic retries; existing idempotency preserved; typed RECOVERY_PRECONDITION_FAILED and RECOVERY_DEPENDENCY_UNAVAILABLE; fail-closed for unsupported capabilities and unavailable adapters; success does not claim service health or real infrastructure change. Focused 26 passed; full regression 801 passed, 17 warnings.
+
+P2.8 — Regression, Documentation and Closeout (2026-11-28)
+Documentation checks: 3 passed.
+Compilation: 5 recovery modules and 5 recovery test modules passed.
+Focused recovery + remediation: 419 passed (5 recovery + 26 remediation test files), 2 warnings.
+Full regression: 801 passed, 17 warnings, 0 failures.
+README, ADR-002 and recovery architecture documents reconciled.
+
+Boundary: Phase 2 delivers generic architecture only. No real Order/Payment Service recovery, production recovery execution, or undocumented migration.
+
+6.14 Phase 3 — Real Service Recovery Integration: IN PROGRESS
+Milestone	Description	Status
+PH3.1	(not recorded in this tracker)	Not recorded
+PH3.2	Secure Service Client Architecture	Complete — verified (2026-11-28)
+PH3.3	Order Service Recovery Adapter	In Progress — TraceRCA side implemented; end-to-end not verified
+PH3.2 — Secure Service Client Architecture: COMPLETE (2026-11-28)
+Secure async HTTPX client; explicit operation registry with restricted methods and paths.
+Order and Payment service URL configuration; URL, path, traversal and protocol validation.
+Bounded timeouts; safe transport errors; redirects and environment proxy inheritance disabled.
+Dedicated client factory; integration with existing recovery architecture.
+Verification	Result
+Python compilation	PASS
+Recovery service client tests	43 passed
+Existing recovery architecture tests	185 passed
+Full regression (python -m pytest .\tests -q)	844 passed, 17 warnings
+PH3.2 whitespace checks	PASS
+
+The client is transport only and does not bypass approval, policy, authorization or trusted execution context.
+
+PH3.3 — Order Service Recovery Adapter: IN PROGRESS
+
+Implemented (TraceRCA side): dedicated Bearer authentication, idempotency-key propagation, strict contract validation, explicit capability registration, mock-based tests.
+
+Not yet done:
+
+The Order Service control endpoint is an external testbed-owner dependency and does not yet exist.
+Real end-to-end recovery has not been verified.
+Focused test counts and a full regression run for PH3.3 have not been recorded.
+6.15 Part 3 — Current Engineering Safety Boundaries
+Recommendations are advisory until policy validation and human approval.
+Policy eligibility does not grant execution permission.
+Approval does not automatically execute remediation.
+Execution requires a trusted, backend-constructed principal.
+Rollback requires the separate remediation:rollback permission.
+Only explicitly allowlisted handlers and registered adapters may be invoked.
+Implemented remediation and compensation behaviour is simulation-only.
+No arbitrary shell or infrastructure-changing command execution.
+Original execution records are unchanged by rollback.
+Health verification records are preserved as historical evidence.
+Rollback eligibility does not trigger rollback.
+Failed or interrupted operations are never automatically retried.
+Security-sensitive endpoints fail closed without trusted authentication.
+Simulated success is never presented as proof of real infrastructure recovery.
+A single trusted operator holds all remediation permissions (no separation of duties).
+7. Known Limitations and Engineering Notes
+RCA rankings are heuristic evidence-based scores, not calibrated probabilities.
+A candidate may have limited direct telemetry while dependency evidence points toward it.
+Temporal event classification depends on an anomaly timestamp.
+Incidents must be supplied through the implemented incident/RCA workflow; automatic incident creation is not implemented.
+Auto-healing is implemented end to end in simulation only; no real infrastructure remediation or rollback has been performed.
+Real Order Service recovery depends on an external control endpoint not yet provided (PH3.3).
+Validation against a known fault covers one service-down scenario; Top-1/Top-k accuracy, repeatability and latency faults are not recorded.
+Populated candidate, confidence and explanation cards in the dashboard have not been verified against a real candidate-producing response.
+Neo4j incident-topology queries were unit-tested with mocks; large graphs have not been exercised.
+Scoring weights and the contradiction penalty are unvalidated starting values.
+Authorization uses a single trusted operator; no separation of duties or tenant isolation.
+No audit trail yet (P3.7).
+Crash recovery for executions or rollbacks left in RUNNING is not designed.
+17 dependency deprecation warnings remain in the test suite.
+Regression commands vary between entries (python -m pytest -q, -v, .\tests -q); standardize on one.
+8. Next Actions
+Complete PH3.3: agree the Order Service control-endpoint contract with the testbed owner, record focused and full regression results, then verify end to end in the testbed.
+Continue Phase 3 with the Payment Service adapter (milestone ID to be confirmed).
+Start P3.7 — Audit Logging.
+Phase B: B11 (Frontend/Backend Integration Testing) and B12 (Regression and Quality Verification); produce a candidate-producing incident (e.g., repeat the A3 controlled fault) to verify populated candidate, confidence and explanation cards.
+Complete Phase A closeout (README review, documentation consistency check, formal closure).
+Confirm D2.5 implemented weights and penalty rules against §3.3.
+Re-run git diff --check to confirm the P2.5 whitespace issue is cleared.
+Schedule a maintenance task for the 17 deprecation warnings.
+9. Progress Log
+Date	Entry
+2026-10-12	Part 1 verification: 3 services, 2 dependencies; 18 focused and 112 full tests passed
+(date not recorded)	D2.3 closed: 21 focused, 173 full regression passed
+(date not recorded)	Topology API verified live; 3 focused and 13 regression tests passed
+(date not recorded)	D2.4–D2.8 completed
+2026-10-30	Phase A integration checks completed; 308 passed; closeout documentation pending
+2026-10-30	B2, B3, B4, B6, B7 completed
+(date not recorded)	B5 and B8 completed; B8 regression 308 passed
+(date not recorded)	P3.1 completed; 335 passed
+2026-11-23	P3.2 completed; 355 passed
+(date not recorded)	P3.3 implementation verified; 411 passed
+(date not recorded)	P3.4 completed; 466 passed
+(date not recorded)	P3.5.3–P3.5.6 completed; 525 passed
+2026-11-26	Part 3 status update: P3.1–P3.5 complete; P3.6 in progress
+(date not recorded)	P3.6 completed; rollback regression 84 passed
+(date not recorded)	Remediation API Integration completed; 629 passed
+(date not recorded)	Phase 1 (P1.1–P1.6) completed; 671 passed
+2026-11-28	Phase 2 (P2.1–P2.8) closed; 801 passed
+2026-11-28	PH3.2 closed; 844 passed
+(date not recorded)	PH3.3 TraceRCA-side adapter implemented; end-to-end pending
+2026-12-01	Tracker reconciled: encoding repaired, duplicates merged, stray script removed, snapshot updated
+10. Update Rules
+Mark a milestone Complete only after implementation and verification.
+Record the exact test command and result.
+Separate automated tests from manual integration checks.
+Record IDs and outputs only when useful as reproducible evidence.
+Keep known limitations visible.
+Never claim planned functionality is implemented.
+Do not remove milestone history without a deliberate documentation review.
+Update the date whenever verified progress changes.
+Append new entries in the relevant section rather than at the end of the file, and do not paste shell scripts into this tracker.
