@@ -182,3 +182,92 @@ def assess_evidence_confidence(
         limitations.append(
             "Cross-source corroboration could not be assessed."
         )
+
+
+    
+         # Coverage is based on whether relevant source categories are available.
+    available_sources = 0
+    total_sources = 2
+
+    if "telemetry" not in evidence.unavailable_sources and evidence.telemetry_events:
+        available_sources += 1
+    if (
+        "topology" not in evidence.unavailable_sources
+        and evidence.topology is not None
+    ):
+        available_sources += 1
+
+    quality["evidence_coverage"] = (
+        available_sources / total_sources * 100.0
+    )
+
+    # Assess only explicit, traceable contradictions. Do not infer them
+    # from missing telemetry or a healthy event alone.
+    if contradictory_ids:
+        conflicting = [
+            event for event in events
+            if _event_key(event.event_id) in contradictory_ids
+        ]
+        if conflicting:
+            severe = any(
+                any(
+                    term in (event.message or "").lower()
+                    for term in SEVERE_CONTRADICTION_TERMS
+                )
+                for event in conflicting
+            )
+            quality["evidence_consistency"] = 0.0 if severe else 50.0
+            if severe:
+                limitations.append(
+                    "Explicit contradictory evidence requires investigation."
+                )
+        else:
+            limitations.append(
+                "Contradictory evidence IDs could not be matched to retrieved events."
+            )
+    else:
+        quality["evidence_consistency"] = None
+        limitations.append(
+            "No explicit contradiction assessment was available; "
+            "absence of recorded contradictions does not establish consistency."
+        )
+
+    weighted_score = sum(
+        (quality[name] or 0.0) * WEIGHTS[name]
+        for name in CONFIDENCE_DIMENSIONS
+    )
+    score = round(max(0.0, min(100.0, weighted_score)), 2)
+
+    coverage = quality["evidence_coverage"] or 0.0
+    direct = quality["direct_fault_evidence"]
+    corroboration = quality["cross_source_corroboration"]
+    consistency = quality["evidence_consistency"]
+
+    high_eligible = (
+        score >= 70.0
+        and coverage >= 70.0
+        and direct is not None
+        and direct >= 60.0
+        and corroboration is not None
+        and corroboration >= 50.0
+        and consistency is not None
+        and consistency > 0.0
+    )
+
+    if score < 40.0:
+        level = "LOW"
+    elif score < 70.0 or not high_eligible:
+        level = "MODERATE"
+    else:
+        level = "HIGH"
+
+    if not isfinite(score):
+        raise ValueError("Calculated confidence score must be finite")
+
+    return EvidenceConfidenceAssessment(
+        confidence_score=score,
+        confidence_level=level,
+        evidence_quality=quality,
+        confidence_limitations=sorted(set(limitations)),
+    )
+
