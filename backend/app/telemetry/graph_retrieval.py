@@ -1,4 +1,4 @@
-﻿"""Bounded graph evidence retrieval for RCA candidate explanations."""
+"""Bounded graph evidence retrieval for RCA candidate explanations."""
 
 from collections import deque
 from typing import Any
