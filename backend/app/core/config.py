@@ -25,6 +25,18 @@ class Settings(BaseSettings):
     otel_exporter_otlp_endpoint: str = "http://localhost:4317"
     otel_receiver_enabled: bool = False
 
+    # Ollama healing reasoner configuration
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:3b"
+    ollama_enabled: bool = False
+    ollama_timeout_seconds: float = Field(
+        default=60.0, gt=0, le=300
+    )
+
+    # Local remediation authentication
+    local_remediation_operator_id: str = ""
+    local_remediation_token_sha256: str = ""
+
     # External service recovery client configuration
     order_service_base_url: str | None = None
     order_service_recovery_token: SecretStr | None = None
