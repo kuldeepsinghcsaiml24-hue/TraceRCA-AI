@@ -22,7 +22,7 @@ def make_record(**overrides):
         "handler_id": "simulated_service_recovery",
         "status": "PENDING",
         "idempotency_key": "test-execution-key-001",
-        "requested_at": now,
+        "requested_at": now - timedelta(seconds=2),
         "requested_by": "test-operator",
     }
 
@@ -122,6 +122,7 @@ def test_execution_rejects_start_before_request():
 
     with pytest.raises(ValidationError):
         make_record(
+            requested_at=now,
             started_at=now - timedelta(seconds=1),
         )
 
