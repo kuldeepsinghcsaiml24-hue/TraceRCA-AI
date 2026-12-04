@@ -1,13 +1,28 @@
-﻿from typing import Any
+﻿from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from .incident import IncidentEvidence
 from .rca_models import RCAResult
 from .remediation_schemas import RemediationPlanResponse
 from .remediation_policy_models import RemediationPolicyValidation
 
+
+class OllamaAdvisory(BaseModel):
+    status: Literal[
+        "DISABLED",
+        "NO_PROPOSAL",
+        "PROPOSED",
+        "UNAVAILABLE_OR_INVALID",
+    ]
+    recommendation_id: UUID | None = None
+    evidence_references: list[str] = Field(
+        default_factory=list
+    )
+    reason: str | None = None
+    policy_decision: str | None = None
+    execution_authorized: Literal[False] = False
 
 class RCAAnalysisResponse(BaseModel):
     """Validate the public response contract for RCA analysis."""
@@ -19,6 +34,8 @@ class RCAAnalysisResponse(BaseModel):
     remediation_plan: RemediationPlanResponse | None = None
     policy_validation: RemediationPolicyValidation | None = None
     disclaimer: str
+
+    ollama_advisory: OllamaAdvisory | None = None
 
     @model_validator(mode="after")
     def validate_policy_incident_reference(self):
