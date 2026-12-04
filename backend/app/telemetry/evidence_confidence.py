@@ -5,6 +5,9 @@ Scores describe evidence strength, not probabilities of causation.
 
 from math import isfinite
 
+from backend.app.telemetry.rca_verification import (
+    assess_availability_consistency,
+)
 from backend.app.telemetry.incident import IncidentEvidence
 from backend.app.telemetry.normalized import NormalizedTelemetry
 from backend.app.telemetry.rca_models import (
@@ -226,11 +229,22 @@ def assess_evidence_confidence(
                 "Contradictory evidence IDs could not be matched to retrieved events."
             )
     else:
-        quality["evidence_consistency"] = None
-        limitations.append(
-            "No explicit contradiction assessment was available; "
-            "absence of recorded contradictions does not establish consistency."
+        consistency_check = assess_availability_consistency(
+            evidence,
+            candidate,
         )
+
+        quality["evidence_consistency"] = (
+            consistency_check.score
+        )
+
+        if consistency_check.score is None:
+            limitations.append(
+                "No explicit contradiction assessment was available; "
+                "absence of recorded contradictions does not establish consistency."
+            )
+
+        limitations.append(consistency_check.reason)
 
     weighted_score = sum(
         (quality[name] or 0.0) * WEIGHTS[name]

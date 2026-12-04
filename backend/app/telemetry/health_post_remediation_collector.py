@@ -1,5 +1,7 @@
 ﻿"""Collect post-remediation health evidence for a successful execution."""
 
+from .health_status_classifier import classify_health_status
+
 import math
 from collections import defaultdict
 from dataclasses import dataclass
@@ -179,7 +181,7 @@ async def collect_post_remediation_health_evidence(
             continue
 
         if event.event_type == "trace":
-            status = (event.status or "").upper()
+            status = classify_health_status(event.status, getattr(event, "attributes", None))
 
             if status in classified_statuses:
                 classified_span_count += 1

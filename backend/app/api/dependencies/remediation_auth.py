@@ -1,81 +1,100 @@
-﻿from fastapi import Depends, HTTPException, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+﻿import hashlib
+import hmac
+import re
+from uuid import UUID
 
-from starlette.concurrency import run_in_threadpool
+from fastapi import Depends, HTTPException, status
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+)
 
-from ...core.remediation_principal import (
-    OperatorAuthorizationError,
-    OperatorConfigurationError,
-    build_remediation_principal,
-)
-from ...core.supabase_auth import (
-    AuthConfigurationError,
-    AuthVerificationUnavailableError,
-    InvalidAccessTokenError,
-    verify_supabase_access_token,
-)
+from ...core.config import get_settings
 from ...telemetry.remediation_approval_auth import ApprovalPrincipal
 
 
+LOCAL_OPERATOR_PERMISSIONS = frozenset({
+    "remediation:approve",
+    "remediation:execute",
+    "remediation:rollback",
+    "remediation:read",
+})
+
 _bearer_scheme = HTTPBearer(
     auto_error=False,
-    scheme_name="SupabaseBearerAuth",
+    scheme_name="LocalBearerAuth",
 )
 
 
-async def get_remediation_principal(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
-) -> ApprovalPrincipal:
-    """Authenticate a Supabase access token and build a trusted operator principal."""
+def _unauthorized():
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="A valid local Bearer token is required.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="A valid Bearer access token is required.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+
+async def get_remediation_principal(
+    credentials: HTTPAuthorizationCredentials | None = Depends(
+        _bearer_scheme
+    ),
+) -> ApprovalPrincipal:
+    """Authenticate a locally configured remediation operator."""
+
+    if (
+        credentials is None
+        or credentials.scheme.lower() != "bearer"
+    ):
+        raise _unauthorized()
+
+    config = get_settings()
+    expected_hash = config.local_remediation_token_sha256
 
     try:
-        identity = await run_in_threadpool(
-            verify_supabase_access_token,
-            credentials.credentials,
+        subject = str(
+            UUID(config.local_remediation_operator_id)
         )
-        return build_remediation_principal(identity)
-
-    except InvalidAccessTokenError as exc:
+    except (ValueError, TypeError, AttributeError):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="The access token is invalid or expired.",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+            status_code=503,
+            detail="Local operator authentication is not configured.",
+        )
 
-    except OperatorAuthorizationError as exc:
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="The authenticated identity is not authorized for remediation.",
-        ) from exc
+            status_code=503,
+            detail="Local authentication token is not configured.",
+        )
 
-    except (
-        AuthConfigurationError,
-        AuthVerificationUnavailableError,
-        OperatorConfigurationError,
-    ) as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Trusted remediation authentication is currently unavailable.",
-        ) from exc
+    token = credentials.credentials
+
+    if not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise _unauthorized()
+
+    supplied_hash = hashlib.sha256(
+        token.encode("utf-8")
+    ).hexdigest()
+
+    if not hmac.compare_digest(supplied_hash, expected_hash):
+        raise _unauthorized()
+
+    return ApprovalPrincipal(
+        subject=subject,
+        permissions=LOCAL_OPERATOR_PERMISSIONS,
+    )
 
 
 def _require_permission(
     principal: ApprovalPrincipal,
     permission: str,
 ) -> ApprovalPrincipal:
-    """Enforce a server-defined remediation permission."""
+
     if permission not in principal.permissions:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="The authenticated principal lacks the required permission.",
+            status_code=403,
+            detail="Required remediation permission is missing.",
         )
+
     return principal
 
 
