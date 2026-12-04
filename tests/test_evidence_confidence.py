@@ -406,3 +406,163 @@ def test_unmatched_supporting_evidence_id_does_not_claim_direct_fault():
         for limitation in result.confidence_limitations
     )
 
+
+def make_availability_scenario():
+    target = make_event(
+        event_id=101,
+        service_name="payment",
+        event_type="trace",
+        status="ERROR",
+    ).model_copy(update={
+        "trace_id": "trace-availability-1",
+        "span_id": "payment-span",
+        "parent_span_id": "caller-span",
+        "attributes": {
+            "http.response.status_code": 503
+        },
+    })
+
+    caller = make_event(
+        event_id=102,
+        service_name="checkout",
+        event_type="trace",
+        status="ERROR",
+    ).model_copy(update={
+        "trace_id": "trace-availability-1",
+        "span_id": "caller-span",
+    })
+
+    log = make_event(
+        event_id=103,
+        service_name="payment",
+        event_type="log",
+        message="Payment processor unavailable",
+    )
+
+    candidate = make_candidate(
+        supporting_evidence_ids=[101, 103]
+    )
+
+    return [target, caller, log], candidate
+
+
+def test_linked_availability_evidence_consistency():
+    events, candidate = make_availability_scenario()
+
+    evidence = make_evidence(
+        events,
+        topology=make_topology(),
+    )
+
+    result = assess_evidence_confidence(
+        evidence,
+        candidate,
+    )
+
+    assert result.evidence_quality[
+        "evidence_consistency"
+    ] == 100.0
+
+    assert result.confidence_score == pytest.approx(
+        72.5
+    )
+
+    assert result.confidence_level == "HIGH"
+
+    assert candidate.verification_status == "HYPOTHESIS"
+
+
+def test_conflicting_dependency_span_blocks_high_confidence():
+    events, candidate = make_availability_scenario()
+
+    conflict = events[0].model_copy(update={
+        "event_id": 104,
+        "status": "OK",
+        "attributes": {
+            "http.response.status_code": 200
+        },
+    })
+
+    evidence = make_evidence(
+        events + [conflict],
+        topology=make_topology(),
+    )
+
+    result = assess_evidence_confidence(
+        evidence,
+        candidate,
+    )
+
+    assert result.evidence_quality[
+        "evidence_consistency"
+    ] == 0.0
+
+    assert result.confidence_level != "HIGH"
+
+
+def test_unlinked_trace_cannot_establish_consistency():
+    events, candidate = make_availability_scenario()
+
+    events[1] = events[1].model_copy(update={
+        "span_id": "unrelated-span",
+    })
+
+    evidence = make_evidence(
+        events,
+        topology=make_topology(),
+    )
+
+    result = assess_evidence_confidence(
+        evidence,
+        candidate,
+    )
+
+    assert result.evidence_quality[
+        "evidence_consistency"
+    ] is None
+
+    assert result.confidence_level != "HIGH"
+
+
+def test_missing_topology_blocks_consistency():
+    events, candidate = make_availability_scenario()
+
+    result = assess_evidence_confidence(
+        make_evidence(events),
+        candidate,
+    )
+
+    assert result.evidence_quality[
+        "evidence_consistency"
+    ] is None
+
+    assert result.confidence_level != "HIGH"
+
+
+def test_explicit_conflicting_log_blocks_high_confidence():
+    events, candidate = make_availability_scenario()
+
+    conflict = make_event(
+        event_id=105,
+        event_type="log",
+        service_name="payment",
+        message="Failure ruled out",
+    ).model_copy(update={
+        "trace_id": "trace-availability-1",
+    })
+
+    evidence = make_evidence(
+        events + [conflict],
+        topology=make_topology(),
+    )
+
+    result = assess_evidence_confidence(
+        evidence,
+        candidate,
+    )
+
+    assert result.evidence_quality[
+        "evidence_consistency"
+    ] == 0.0
+
+    assert result.confidence_level != "HIGH"
