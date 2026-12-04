@@ -1,6 +1,7 @@
 ﻿"use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import RecoveryAudit from "./recovery-audit";
 import type { FormEvent, ReactNode } from "react";
 import AppShell from "@/components/layout/app-shell";
 
@@ -322,6 +323,18 @@ export default function RemediationPage() {
             </div>
           )}
         </Panel>
+        {result && (
+  <Panel
+    title="Ollama AI Healing Reasoning"
+    description="Local LLM advisory proposals with policy safeguards."
+  >
+    <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-black/30 p-4 text-xs text-slate-300">
+      {pretty(result.ollama_advisory)}
+    </pre>
+  </Panel>
+)}
+
+<RecoveryAudit />
 
         {result && (
           <>
