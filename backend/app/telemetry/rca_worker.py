@@ -360,6 +360,7 @@ class RCAWorker:
 
         if claimed_state is None:
             # A terminal duplicate can be acknowledged. Do not acknowledge a
+            
             # job that is still queued or owned by another worker.
             state = await get_job_state(job_id)
             if state and state.get("status") in {"COMPLETED", "FAILED"}:
@@ -437,6 +438,136 @@ class RCAWorker:
                 job_id, message_id, owner_token, ownership_lost
             )
         )
+        # --- Execute the RCA pipeline --------------------------------------
+        try:
+            async with AsyncSessionLocal() as db:
+                result = await execute_rca_analysis(
+                    db=db,
+                    incident=payload.incident,
+                )
+
+            # Convert the result model into JSON-compatible data.
+            result_data = result.model_dump(mode="json")
+
+        except asyncio.CancelledError:
+            # Worker is shutting down: clean up and re-raise.
+            await self._stop_heartbeat(heartbeat_task)
+            raise
+        except Exception:
+            logger.exception("RCA analysis failed for job %s", job_id)
+            await self._stop_heartbeat(heartbeat_task)
+
+            # Another worker owns the job now, so do not modify it.
+            if ownership_lost.is_set():
+                return
+
+            # --- Retry or fail ---------------------------------------------
+            error_message = "RCA analysis failed. Check worker logs for details."
+            try:
+                outcome = await retry_or_fail_owned_job(
+                    job_id,
+                    owner_token=owner_token,
+                    payload_json=payload_json,
+                    message_id=message_id,
+                    error=error_message,
+                )
+                # Mirror the Redis outcome into the database.
+                status_outcome = outcome.get("status")
+                if status_outcome == "QUEUED":
+                    await self._persist_retry(
+                        job_id,
+                        owner_token=owner_token,
+                        error=error_message,
+                    )
+                elif status_outcome == "FAILED":
+                    await self._persist_failed(
+                        job_id,
+                        error=error_message,
+                        owner_token=owner_token,
+                        incident=payload.incident,
+                    )
+                logger.info(
+                    "RCA job %s attempt outcome: %s",
+                    job_id,
+                    status_outcome,
+                )
+            except Exception:
+                logger.exception(
+                    "Could not record failure or schedule retry for %s",
+                    job_id,
+                )
+            return
+
+        # --- Finalize a successful run -------------------------------------
+        await self._stop_heartbeat(heartbeat_task)
+
+        if ownership_lost.is_set():
+            logger.warning(
+                "Skipping completion update for job %s after ownership loss",
+                job_id,
+            )
+            return
+
+        try:
+            # Update Redis first, then the database.
+            updated = await update_owned_job_state(
+                job_id,
+                owner_token=owner_token,
+                status="COMPLETED",
+                result=result_data,
+            )
+
+            await self._persist_completed(
+                job_id,
+                owner_token=owner_token,
+                result=result_data,
+                incident=payload.incident,
+            )
+
+            # The message is acknowledged in both branches.
+            if updated:
+                await acknowledge_job_message(message_id)
+                logger.info("RCA job completed: %s", job_id)
+            else:
+                logger.warning(
+                    "Job state expired before completion: %s", job_id
+                )
+                await acknowledge_job_message(message_id)
+
+        except Exception:
+            # If completion was saved but acknowledgement failed, recovery
+            # will see the terminal state and acknowledge the old message.
+            logger.exception("Could not finalize RCA job %s", job_id)
+
+
+# ---------------------------------------------------------------------------
+# Process entry point
+# ---------------------------------------------------------------------------
+
+async def main() -> None:
+    """Start the standalone worker process."""
+    # Configure the log format for the whole process.
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    # Connect Redis first, then Neo4j; close them in reverse order.
+    await redis_client.connect()
+    try:
+        await neo4j_connection.connect()
+        try:
+            worker = RCAWorker()
+            await worker.run()
+        finally:
+            await neo4j_connection.close()
+    finally:
+        await redis_client.close()
+
+
+# Run the worker only when this module is executed directly.
+if __name__ == "__main__":
+    asyncio.run(main())
 
 
 
