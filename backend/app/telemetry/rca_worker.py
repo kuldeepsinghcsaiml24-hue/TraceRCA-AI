@@ -220,4 +220,223 @@ class RCAWorker:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
 
+# -----------------------------------------------------------------------
+    # Database persistence helpers
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    async def _persist_running(
+        job_id: UUID,
+        *,
+        owner_token: str,
+        attempt_count: int,
+        incident: IncidentContext,
+    ) -> None:
+        # Errors are logged only, so the analysis can still proceed.
+        try:
+            async with AsyncSessionLocal() as db:
+                # Skip persistence if the session cannot commit.
+                if not hasattr(db, "commit"):
+                    return
+                await record_rca_job_running(
+                    db,
+                    job_id=job_id,
+                    owner_token=owner_token,
+                    attempt_count=attempt_count,
+                    incident=incident,
+                )
+        except Exception:
+            logger.exception("Could not persist RUNNING state for RCA job %s", job_id)
+
+    @staticmethod
+    async def _persist_completed(
+        job_id: UUID,
+        *,
+        owner_token: str,
+        result: dict,
+        incident: IncidentContext,
+    ) -> None:
+        # Unlike the other helpers, errors here are raised to the caller.
+        async with AsyncSessionLocal() as db:
+            if not hasattr(db, "commit"):
+                return
+            await record_rca_job_completed(
+                db,
+                job_id=job_id,
+                owner_token=owner_token,
+                result=result,
+                incident=incident,
+            )
+
+    @staticmethod
+    async def _persist_retry(
+        job_id: UUID,
+        *,
+        owner_token: str,
+        error: str,
+    ) -> None:
+        # Record that the job will be attempted again.
+        try:
+            async with AsyncSessionLocal() as db:
+                if not hasattr(db, "commit"):
+                    return
+                await record_rca_job_retry(
+                    db,
+                    job_id=job_id,
+                    owner_token=owner_token,
+                    error=error,
+                )
+        except Exception:
+            logger.exception("Could not persist retry state for RCA job %s", job_id)
+
+    @staticmethod
+    async def _persist_failed(
+        job_id: UUID,
+        *,
+        error: str,
+        owner_token: str | None = None,
+        incident: IncidentContext | None = None,
+    ) -> None:
+        # owner_token and incident are optional because some failures
+        # happen before they are available.
+        try:
+            async with AsyncSessionLocal() as db:
+                if not hasattr(db, "commit"):
+                    return
+                await record_rca_job_failed(
+                    db,
+                    job_id=job_id,
+                    error=error,
+                    owner_token=owner_token,
+                    incident=incident,
+                )
+        except Exception:
+            logger.exception("Could not persist FAILED state for RCA job %s", job_id)
+
+    # -----------------------------------------------------------------------
+    # Message processing
+    # -----------------------------------------------------------------------
+
+    async def _process_message(
+        self,
+        message_id: str,
+        fields: dict,
+        *,
+        allow_reclaim: bool,
+    ) -> None:
+        """Claim and execute one message, safely completing or retrying it."""
+        # Entries without a field dictionary cannot be processed.
+        if not isinstance(fields, dict):
+            logger.warning("Discarding empty reclaimed stream entry: %s", message_id)
+            await acknowledge_job_message(message_id)
+            return
+
+        # Extract the job ID and raw JSON payload from the message.
+        raw_job_id = fields.get("job_id")
+        payload_json = fields.get("payload", "{}")
+
+        # A malformed job ID will never succeed, so discard it.
+        try:
+            job_id = UUID(str(raw_job_id))
+        except (ValueError, TypeError, AttributeError):
+            logger.error("Discarding message with invalid job ID: %s", message_id)
+            await acknowledge_job_message(message_id)
+            return
+
+        # Fresh token that identifies this particular processing attempt.
+        owner_token = str(uuid4())
+
+        # --- Claim the job -------------------------------------------------
+        try:
+            claimed_state = await claim_job(
+                job_id,
+                owner_token=owner_token,
+                allow_reclaim=allow_reclaim,
+            )
+        except Exception:
+            # Leave the message pending so it can be recovered later.
+            logger.exception("Could not claim RCA job %s", job_id)
+            return
+
+        if claimed_state is None:
+            # A terminal duplicate can be acknowledged. Do not acknowledge a
+            # job that is still queued or owned by another worker.
+            state = await get_job_state(job_id)
+            if state and state.get("status") in {"COMPLETED", "FAILED"}:
+                await acknowledge_job_message(message_id)
+            elif state is None:
+                # The Redis state is gone, so mark it failed in the database.
+                logger.warning(
+                    "Discarding stream message for expired/missing job state: %s",
+                    job_id,
+                )
+                await self._persist_failed(
+                    job_id,
+                    error="RCA job state expired in Redis before completion.",
+                )
+                await acknowledge_job_message(message_id)
+            return
+
+        # The claim itself may return a FAILED state.
+        if claimed_state.get("status") == "FAILED":
+            await self._persist_failed(
+                job_id,
+                error=str(
+                    claimed_state.get("error")
+                    or "Maximum worker attempts exceeded."
+                ),
+            )
+            await acknowledge_job_message(message_id)
+            return
+
+        # Continue only if this attempt truly owns a RUNNING job.
+        if (
+            claimed_state.get("status") != "RUNNING"
+            or claimed_state.get("owner_token") != owner_token
+        ):
+            return
+
+        # --- Validate the payload ------------------------------------------
+        try:
+            payload = RCAJobPayload.model_validate_json(payload_json)
+            if payload.job_id != job_id:
+                raise ValueError("Payload job ID does not match stream message.")
+        except Exception:
+            # Invalid payloads are failed immediately without retrying.
+            logger.warning("Invalid RCA payload for job %s", job_id)
+            try:
+                updated = await update_owned_job_state(
+                    job_id,
+                    owner_token=owner_token,
+                    status="FAILED",
+                    error="Invalid RCA job payload.",
+                )
+                if updated:
+                    await self._persist_failed(
+                        job_id,
+                        error="Invalid RCA job payload.",
+                        owner_token=owner_token,
+                    )
+                    await acknowledge_job_message(message_id)
+            except Exception:
+                logger.exception("Could not finalize invalid job %s", job_id)
+            return
+
+        # --- Mark as running -----------------------------------------------
+        await self._persist_running(
+            job_id,
+            owner_token=owner_token,
+            attempt_count=int(claimed_state.get("attempt_count") or 1),
+            incident=payload.incident,
+        )
+
+        # --- Start the heartbeat -------------------------------------------
+        ownership_lost = asyncio.Event()
+        heartbeat_task = asyncio.create_task(
+            self._heartbeat(
+                job_id, message_id, owner_token, ownership_lost
+            )
+        )
+
+
 
