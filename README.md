@@ -28,8 +28,8 @@ TraceRCA AI is an observability and root-cause-analysis (RCA) platform for distr
   - [Why Correlation Matters](#why-correlation-matters)
   - [Correlation Contract & Identifiers](#correlation-contract--identifiers)
   - [Correlation Rules](#correlation-rules)
-  - [TraceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“Log Correlation](#tracelog-correlation)
-  - [TraceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“Metric Correlation](#tracemetric-correlation)
+  - [Trace–Log Correlation](#tracelog-correlation)
+  - [Trace–Metric Correlation](#tracemetric-correlation)
   - [Time / Service-Based Correlation](#time--service-based-correlation)
   - [Unified Correlation Service / Pipeline](#unified-correlation-service--pipeline)
   - [Correlation Roadmap](#correlation-roadmap)
@@ -63,7 +63,7 @@ TraceRCA AI is an observability and root-cause-analysis (RCA) platform for distr
   - [Architecture Layers](#architecture-layers)
   - [Design Principles](#design-principles)
   - [Storage Responsibilities](#storage-responsibilities)
-  - [Dashboard Sections ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Data Source](#dashboard-sections--data-source)
+  - [Dashboard Sections → Data Source](#dashboard-sections--data-source)
   - [Dashboard API Contracts](#dashboard-api-contracts)
   - [Frontend Structure](#frontend-structure)
   - [Demo Microservice](#demo-microservice)
@@ -89,6 +89,29 @@ flowchart TD
     F --> G[What remediation can safely be performed?]
 ```
 
+### Detailed Explanation
+
+In a microservice system, one user action is handled by many independent services. Each service writes its own logs, exposes its own metrics, and creates its own spans. During an incident, an engineer must manually connect these pieces. TraceRCA AI aims to make that connection explicit and repeatable.
+
+| Question | What it means | Evidence that helps answer it |
+|---|---|---|
+| What happened? | The observable symptom | Error spans, error logs, anomalies |
+| Where did it happen? | The service or operation involved | `service_name`, `operation_name` |
+| When did it happen? | The incident time window | `timestamp` on every event |
+| Which services were affected? | Neighbours in the dependency graph | `DEPENDS_ON` relationships |
+| How did the failure propagate? | Order of events across services | Temporal analysis and topology |
+| What is the most relevant evidence? | Data supporting a hypothesis | Ranked candidates with evidence IDs |
+| What can safely be remediated? | A controlled, authorized action | Approval, authorization, verification, rollback |
+
+### Guiding Principles
+
+- **Evidence first:** a conclusion should point back to real telemetry.
+- **Correlation is not causation:** related events are treated as clues, not proof.
+- **Missing data is reported:** the system states what it could not see.
+- **Safety before automation:** remediation requires approval and authorization.
+
+---
+
 ## Key Capabilities
 
 | Area | Capability |
@@ -99,6 +122,15 @@ flowchart TD
 | **Intelligence** | Causal inference, Graph RAG, evidence-based root-cause analysis |
 | **Impact** | Blast-radius analysis |
 | **Action** | Remediation recommendations, controlled auto-healing |
+
+### Understanding the Capability Areas
+
+- **Telemetry** is the raw input. Traces show the path of a request, logs describe individual moments, and metrics show numeric behaviour over time.
+- **Context** explains how services relate to each other, so a signal is not read in isolation.
+- **Correlation** groups events that probably belong to the same incident.
+- **Intelligence** turns grouped evidence into ranked, explained hypotheses.
+- **Impact** estimates which other services may be affected.
+- **Action** covers recommendations and controlled recovery, always behind safety checks.
 
 ---
 
@@ -142,6 +174,17 @@ Distributed systems produce many kinds of operational data:
 
 The challenge is not collecting this data. It is **understanding** it: correlating signals across services and time to find the root cause and decide what can be fixed safely.
 
+### Why the Visible Symptom Can Mislead
+
+In the example above, the user sees an API Gateway error. Looking only at the gateway would suggest that the gateway is faulty. Following the chain backwards shows an Order Service timeout, then Payment latency, and finally a database slowdown. This is why TraceRCA keeps relationships between signals instead of showing each one separately.
+
+| Layer | Visible signal | Possible misreading | Better question |
+|---|---|---|---|
+| API Gateway | Error responses | "The gateway is broken" | Which downstream call failed? |
+| Order Service | Timeout | "Order Service is slow" | What was it waiting for? |
+| Payment Service | High latency | "Payment code regressed" | Did its dependency slow down first? |
+| Database | Slow queries | "Normal load variation" | Does the timing match the incident? |
+
 ---
 
 ## Architecture
@@ -154,7 +197,7 @@ The project is delivered in three parts:
 | **Part 2** | AI Root Cause Intelligence | Causal inference, Graph RAG, evidence-based RCA, blast-radius analysis |
 | **Part 3** | Auto-Healing & Production | Remediation recommendations, controlled auto-healing, production hardening |
 
-### Part 1 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Observability Foundation
+### Part 1 — Observability Foundation
 
 Part 1 produces reliable, structured information for the AI intelligence layer to consume.
 
@@ -173,7 +216,30 @@ flowchart TD
     N4J --> ANOM[Anomaly Detection]
 ```
 
-**Expected output of Part 1:** Telemetry ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Normalized Events ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Correlated Events ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Service Topology ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Anomalies.
+**Expected output of Part 1:** Telemetry → Normalized Events → Correlated Events → Service Topology → Anomalies.
+
+### How the Three Parts Connect
+
+1. **Part 1** produces clean and structured observability data.
+2. **Part 2** consumes that data to build incident evidence and ranked root-cause hypotheses.
+3. **Part 3** acts on results only through approval, authorization, health verification, and rollback controls.
+
+Each part depends on the quality of the one before it. If ingestion drops fields or topology is incomplete, later analysis must report that limitation.
+
+### Technology Responsibilities
+
+| Technology | Role in TraceRCA |
+|---|---|
+| OpenTelemetry | Standard source of telemetry |
+| FastAPI | HTTP API layer |
+| Pydantic | Request and data validation |
+| SQLAlchemy | Database models and persistence |
+| Alembic | Database schema migrations |
+| PostgreSQL | Persistent telemetry storage |
+| Redis | Temporary data and RCA job processing through Redis Streams |
+| Neo4j | Service dependency graph |
+| Next.js | Dashboard frontend |
+| pytest | Automated testing |
 
 ---
 
@@ -183,22 +249,22 @@ flowchart TD
 
 | Part | Status |
 |---|---|
-| Part 1 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Observability Foundation | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â ingestion, normalization, correlation, service topology, and anomaly detection complete |
-| Part 2 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â AI Root Cause Intelligence | ÃƒÂ¢Ã‚ÂÃ‚Â³ Planned |
-| Part 3 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Auto-Healing & Production | ÃƒÂ¢Ã‚ÂÃ‚Â³ Planned |
+| Part 1 — Observability Foundation | ✅ Complete — ingestion, normalization, correlation, service topology, and anomaly detection complete |
+| Part 2 — AI Root Cause Intelligence | ⏳ Planned |
+| Part 3 — Auto-Healing & Production | ⏳ Planned |
 
 ### Part 1 Workstreams
 
 | Workstream | Status |
 |---|---|
-| Telemetry Ingestion API | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| OpenTelemetry Integration | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Database Schema Evolution (trace fields) | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Telemetry Normalization | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Telemetry Correlation | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Service Topology + Neo4j | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Basic Anomaly Detection | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Dashboard | ÃƒÂ°Ã…Â¸Ã¢â‚¬ÂÃ¢â‚¬Å¾ In progress ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â architecture, API contracts, and topology view verified |
+| Telemetry Ingestion API | ✅ Complete |
+| OpenTelemetry Integration | ✅ Complete |
+| Database Schema Evolution (trace fields) | ✅ Complete |
+| Telemetry Normalization | ✅ Complete |
+| Telemetry Correlation | ✅ Complete |
+| Service Topology + Neo4j | ✅ Complete |
+| Basic Anomaly Detection | ✅ Complete |
+| Dashboard | 🔄 In progress — architecture, API contracts, and topology view verified |
 
 ---
 
@@ -206,7 +272,7 @@ flowchart TD
 
 The Telemetry Ingestion API is the entry point for telemetry from OpenTelemetry-enabled services. It validates incoming data, converts it into the internal `TelemetryEvent` model, and persists it to PostgreSQL.
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 ### Endpoints
 
@@ -290,13 +356,55 @@ Coverage includes trace, log, and metric persistence; successful and invalid API
 pytest -q tests/test_ingestion_service.py tests/test_telemetry_api.py
 ```
 
-**16 tests passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â schema validation works for traces, logs, and metrics; database errors are handled and rolled back at the service layer; all endpoints return a consistent `500` on persistence failure; existing ingestion functionality is unaffected.
+**16 tests passed** — schema validation works for traces, logs, and metrics; database errors are handled and rolled back at the service layer; all endpoints return a consistent `500` on persistence failure; existing ingestion functionality is unaffected.
+
+### Example Requests (Illustrative)
+
+The following payloads illustrate the fields described in the validation rules. Check the actual Pydantic schemas for the exact required fields.
+
+```json
+{
+  "trace_id": "abc123",
+  "span_id": "span456",
+  "service_name": "payment-service",
+  "operation_name": "process-payment",
+  "duration_ms": 245.5,
+  "status": "ERROR"
+}
+```
+
+```json
+{
+  "service_name": "payment-service",
+  "message": "Database connection failed",
+  "trace_id": "abc123",
+  "span_id": "span456"
+}
+```
+
+```json
+{
+  "service_name": "payment-service",
+  "metric_name": "cpu_usage",
+  "metric_value": 95.4
+}
+```
+
+### Common Validation Failures
+
+| Input problem | Expected result |
+|---|---|
+| Empty or whitespace-only `service_name` | `422` |
+| Negative `duration_ms` | `422` |
+| `status` outside `UNSET`, `OK`, `ERROR` | `422` |
+| Non-numeric `metric_value` | `422` |
+| Valid payload but database unavailable | `500` with a safe error message |
 
 ---
 
 ## OpenTelemetry Integration
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 This verifies the complete telemetry flow from an OpenTelemetry span through to PostgreSQL, using the real ingestion service and a real database rather than mocking persistence.
 
@@ -338,11 +446,25 @@ flowchart LR
     ING[Telemetry Ingestion API] --> NORM[Telemetry Normalization]
 ```
 
+### What Each Step Does
+
+| Step | Responsibility |
+|---|---|
+| OpenTelemetry Span | Captures one unit of work |
+| `create_telemetry_span` | Converts the span into an internal representation |
+| `TelemetrySpan` | Holds the span data |
+| `TraceIngestRequest` | Validates the data at the ingestion boundary |
+| `ingest_trace` | Persists the trace event |
+| PostgreSQL | Stores the record |
+| `TelemetryEvent` | The stored model used by later stages |
+
+Testing with a real database matters because a mocked test cannot detect a missing column or a persistence mismatch.
+
 ---
 
 ## Database Schema Evolution
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 Inspected the telemetry data produced by ingestion and compared the ingestion schemas, SQLAlchemy models, and the actual PostgreSQL table structure.
 
@@ -381,7 +503,7 @@ status          VARCHAR(50)
 An Alembic migration was generated and applied:
 
 ```text
-ce12331ef2cd ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ c0ebede2393f_add_trace_fields_to_telemetry_events.py
+ce12331ef2cd → c0ebede2393f_add_trace_fields_to_telemetry_events.py
 ```
 
 PostgreSQL verification confirmed the three new columns are present on `telemetry_events`. Existing log and metric records correctly show the new fields as `None` for historical rows created before the schema update.
@@ -394,13 +516,27 @@ The trace ingestion service was updated to persist `operation_name`, `duration_m
 pytest -q tests/test_ingestion_service.py tests/test_telemetry_integration.py
 ```
 
-**7 tests passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the updated trace ingestion service correctly persists `operation_name`, `duration_ms`, and `status`; existing log and metric ingestion is unaffected; an OpenTelemetry trace flows end to end through the ingestion pipeline into PostgreSQL.
+**7 tests passed** — the updated trace ingestion service correctly persists `operation_name`, `duration_ms`, and `status`; existing log and metric ingestion is unaffected; an OpenTelemetry trace flows end to end through the ingestion pipeline into PostgreSQL.
+
+### Why This Change Was Important
+
+Accepting a field in the API but not storing it causes silent data loss: the request succeeds, yet later analysis cannot use the value. Without `duration_ms` there is no latency analysis, and without `status` failed spans cannot be identified.
+
+### Migration Checklist for Future Schema Changes
+
+1. Compare the request schema, ORM model, and real table.
+2. Update the SQLAlchemy model.
+3. Generate an Alembic migration and review it.
+4. Apply it with `alembic upgrade head`.
+5. Verify the columns in PostgreSQL.
+6. Confirm older rows remain readable.
+7. Run ingestion and integration tests.
 
 ---
 
 ## Telemetry Normalization
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 ### Why Normalization Matters
 
@@ -426,11 +562,11 @@ flowchart TD
     NT --> RCA[Correlation / Causal Analysis / Root Cause]
 ```
 
-This is what lets the RCA engine ask cross-signal questions such as *"did the CPU spike happen before the request became slow?"* or *"did the database error occur during the failed trace?"* ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â questions that require traces, logs, and metrics to already speak the same language.
+This is what lets the RCA engine ask cross-signal questions such as *"did the CPU spike happen before the request became slow?"* or *"did the database error occur during the failed trace?"* — questions that require traces, logs, and metrics to already speak the same language.
 
 > **Normalization** = converting different telemetry formats into one common language so the rest of TraceRCA can analyze traces, logs, and metrics together.
 
-Raw ingestion schemas are not replaced ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â they are kept as the input boundary, and normalization sits as a layer after them:
+Raw ingestion schemas are not replaced — they are kept as the input boundary, and normalization sits as a layer after them:
 
 ```mermaid
 flowchart TD
@@ -456,20 +592,20 @@ Rather than three separate normalized schemas (one each for traces, logs, metric
 
 | Field | Type | Required | Used by |
 |---|---|---|---|
-| `event_id` | UUID | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ | all |
-| `event_type` | `trace` / `log` / `metric` | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ | all |
-| `timestamp` | datetime | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ | all |
-| `service_name` | string | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ | all |
-| `operation_name` | string \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | trace |
-| `trace_id` | string \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | trace, log |
-| `span_id` | string \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | trace, log |
-| `parent_span_id` | string \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | trace |
-| `duration_ms` | float \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | trace |
-| `status` | `UNSET`/`OK`/`ERROR` \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | trace |
-| `message` | string \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | log |
-| `metric_name` | string \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | metric |
-| `metric_value` | float \| None | ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â | metric |
-| `attributes` | `dict[str, Any]` | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ | all |
+| `event_id` | UUID | ✅ | all |
+| `event_type` | `trace` / `log` / `metric` | ✅ | all |
+| `timestamp` | datetime | ✅ | all |
+| `service_name` | string | ✅ | all |
+| `operation_name` | string \| None | — | trace |
+| `trace_id` | string \| None | — | trace, log |
+| `span_id` | string \| None | — | trace, log |
+| `parent_span_id` | string \| None | — | trace |
+| `duration_ms` | float \| None | — | trace |
+| `status` | `UNSET`/`OK`/`ERROR` \| None | — | trace |
+| `message` | string \| None | — | log |
+| `metric_name` | string \| None | — | metric |
+| `metric_value` | float \| None | — | metric |
+| `attributes` | `dict[str, Any]` | ✅ | all |
 
 **Validation rules:**
 
@@ -498,7 +634,7 @@ pytest -q
 
 ### Trace Normalization
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 | Source field (`TelemetryEvent`) | Normalized field |
 |---|---|
@@ -539,11 +675,11 @@ if event.event_type != "trace":
 pytest -q tests/test_trace_normalizer.py tests/test_normalized_telemetry.py
 ```
 
-**13 tests passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â trace telemetry is correctly transformed from the persisted `TelemetryEvent` into `NormalizedTelemetry`; all trace fields are preserved; non-trace events are rejected by the trace normalizer; missing optional fields and attributes are handled safely.
+**13 tests passed** — trace telemetry is correctly transformed from the persisted `TelemetryEvent` into `NormalizedTelemetry`; all trace fields are preserved; non-trace events are rejected by the trace normalizer; missing optional fields and attributes are handled safely.
 
 ### Log Normalization
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 | Source field (`TelemetryEvent`) | Normalized field |
 |---|---|
@@ -575,11 +711,11 @@ Edge cases tested: a log without `trace_id`, a log without `span_id`, and a log 
 pytest -q tests/test_log_normalizer.py
 ```
 
-**2 tests passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â log telemetry normalizes correctly, with optional fields and missing attributes handled safely.
+**2 tests passed** — log telemetry normalizes correctly, with optional fields and missing attributes handled safely.
 
 ### Metric Normalization
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 Converts persisted `TelemetryEvent` metric records into the common `NormalizedTelemetry` representation.
 
@@ -626,11 +762,11 @@ Combined verification across all three normalizers:
 pytest -q tests/test_trace_normalizer.py tests/test_log_normalizer.py tests/test_metric_normalizer.py
 ```
 
-**14 tests passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â trace, log, and metric telemetry can all be transformed correctly into the common `NormalizedTelemetry` structure, and the metric normalizer handles optional attributes and valid metric values safely.
+**14 tests passed** — trace, log, and metric telemetry can all be transformed correctly into the common `NormalizedTelemetry` structure, and the metric normalizer handles optional attributes and valid metric values safely.
 
 ### Normalization Service / Pipeline
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 With all three event-specific normalizers in place, a single routing layer was added so the rest of the system doesn't need to know which normalizer to call for a given event:
 
@@ -645,7 +781,7 @@ flowchart TD
     NT3 --> OUT
 ```
 
-The service is intentionally a thin router ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â it contains no normalization logic of its own, only the decision of which normalizer to call ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â which keeps the architecture modular and makes it straightforward to add another telemetry type later.
+The service is intentionally a thin router — it contains no normalization logic of its own, only the decision of which normalizer to call — which keeps the architecture modular and makes it straightforward to add another telemetry type later.
 
 ```python
 def normalize_event(event: TelemetryEvent) -> NormalizedTelemetry:
@@ -670,7 +806,7 @@ Callers now go through a single entry point, `normalize_event(event)`, rather th
 pytest -q tests/test_trace_normalizer.py tests/test_log_normalizer.py tests/test_metric_normalizer.py tests/test_normalization_service.py tests/test_normalized_telemetry.py
 ```
 
-**27 tests passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â this confirmed that the normalized telemetry schema, trace normalization, log normalization, metric normalization, and the unified normalization service all work correctly together. This is the full normalization foundation, verified end to end:
+**27 tests passed** — this confirmed that the normalized telemetry schema, trace normalization, log normalization, metric normalization, and the unified normalization service all work correctly together. This is the full normalization foundation, verified end to end:
 
 ```mermaid
 flowchart TD
@@ -701,14 +837,14 @@ flowchart TD
 
 | Task | Status |
 |---|---|
-| Freeze normalization contract | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define normalized telemetry schema | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Trace normalization | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Log normalization | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Metric normalization | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Normalization service / pipeline | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Pipeline-level normalization tests | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Final verification & documentation closeout | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
+| Freeze normalization contract | ✅ Complete |
+| Define normalized telemetry schema | ✅ Complete |
+| Trace normalization | ✅ Complete |
+| Log normalization | ✅ Complete |
+| Metric normalization | ✅ Complete |
+| Normalization service / pipeline | ✅ Complete |
+| Pipeline-level normalization tests | ✅ Complete |
+| Final verification & documentation closeout | ✅ Complete |
 
 ### Final Verification
 
@@ -716,7 +852,7 @@ flowchart TD
 30 passed
 ```
 
-The complete normalization test suite ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â common schema validation, trace normalization, log normalization, metric normalization, and the unified `normalize_event()` pipeline ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â passes together. Telemetry Normalization is fully complete:
+The complete normalization test suite — common schema validation, trace normalization, log normalization, metric normalization, and the unified `normalize_event()` pipeline — passes together. Telemetry Normalization is fully complete:
 
 ```mermaid
 flowchart TD
@@ -732,20 +868,47 @@ flowchart TD
     CORR --> RCA[RCA / Causal Analysis]
 ```
 
+### Field Availability by Event Type
+
+| Field | Trace | Log | Metric |
+|---|---|---|---|
+| `event_id` | Yes | Yes | Yes |
+| `timestamp` | Yes | Yes | Yes |
+| `service_name` | Yes | Yes | Yes |
+| `operation_name` | Yes | No | No |
+| `trace_id` | Yes | Yes | No |
+| `span_id` | Yes | Yes | No |
+| `parent_span_id` | Yes | No | No |
+| `duration_ms` | Yes | No | No |
+| `status` | Yes | No | No |
+| `message` | No | Yes | No |
+| `metric_name` | No | No | Yes |
+| `metric_value` | No | No | Yes |
+| `attributes` | Yes | Yes | Yes |
+
+### Adding a New Telemetry Type
+
+1. Extend the allowed `event_type` values.
+2. Add any new fields to the common schema.
+3. Write a dedicated normalizer with a type guard.
+4. Register it in `normalize_event()`.
+5. Add unit tests for valid, missing, and invalid values.
+6. Run the full regression suite.
+
 ---
 
 ## Telemetry Correlation
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 ### Why Correlation Matters
 
 A single incident can surface as several unrelated-looking telemetry events:
 
 ```text
-10:00:01  Trace  ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ payment-service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ process-payment ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ ERROR
-10:00:01  Log    ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ payment-service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ "Database timeout"
-10:00:02  Metric ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ payment-service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ CPU = 95%
+10:00:01  Trace  → payment-service → process-payment → ERROR
+10:00:01  Log    → payment-service → "Database timeout"
+10:00:02  Metric → payment-service → CPU = 95%
 ```
 
 These are three separate events, but they likely belong to the same incident. Normalization tells us what each event looks like; correlation tells us which events belong together.
@@ -765,12 +928,12 @@ Correlation is built on top of `NormalizedTelemetry`, using four of its fields a
 
 | Identifier | Strength | Purpose |
 |---|---|---|
-| `trace_id` | ÃƒÂ°Ã…Â¸Ã…Â¸Ã‚Â¢ Strong | Same distributed request |
-| `span_id` | ÃƒÂ°Ã…Â¸Ã…Â¸Ã‚Â¢ Strong | Same operation / span |
-| `service_name` | ÃƒÂ°Ã…Â¸Ã…Â¸Ã‚Â¡ Medium | Same microservice |
-| `timestamp` | ÃƒÂ°Ã…Â¸Ã…Â¸Ã‚Â¡ Medium | Events happened near each other |
+| `trace_id` | 🟢 Strong | Same distributed request |
+| `span_id` | 🟢 Strong | Same operation / span |
+| `service_name` | 🟡 Medium | Same microservice |
+| `timestamp` | 🟡 Medium | Events happened near each other |
 
-`event_id` is used only to uniquely identify an event ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â it never establishes correlation on its own.
+`event_id` is used only to uniquely identify an event — it never establishes correlation on its own.
 
 ### Correlation Rules
 
@@ -783,19 +946,19 @@ Each pair of events is scored against a fixed set of rules rather than treated a
 | Same `service_name` + within 5 seconds | `MEDIUM` |
 | No matching rule | No correlation |
 
-Giving correlations a strength ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â rather than a boolean ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â matters because later causal analysis can weight stronger relationships more heavily than weaker ones.
+Giving correlations a strength — rather than a boolean — matters because later causal analysis can weight stronger relationships more heavily than weaker ones.
 
 Every match produces a `CorrelationResult` describing the relationship rather than modifying either event:
 
 ```text
-Event A ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ correlation ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Event B
-                     ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-                     ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ type
-                     ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ strength
-                     ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ reason
+Event A ──────── correlation ──────── Event B
+                     │
+                     ├─ type
+                     ├─ strength
+                     └─ reason
 ```
 
-### TraceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“Log Correlation
+### Trace–Log Correlation
 
 The first and strongest practical rule: a trace and a log are correlated when they share the same `trace_id`.
 
@@ -804,11 +967,11 @@ Trace:  trace_id = abc123, service = payment-service, operation = process-paymen
 Log:    trace_id = abc123, service = payment-service, message = "Database connection timeout"
 ```
 
-These two events are correlated because they belong to the same trace. Test coverage includes: matching `trace_id` ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ `STRONG`; differing `trace_id` ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ no correlation; missing `trace_id` ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ no trace-ID correlation.
+These two events are correlated because they belong to the same trace. Test coverage includes: matching `trace_id` → `STRONG`; differing `trace_id` → no correlation; missing `trace_id` → no trace-ID correlation.
 
-### TraceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“Metric Correlation
+### Trace–Metric Correlation
 
-A metric doesn't carry a `trace_id`, so traceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“metric correlation instead uses the service + time rule:
+A metric doesn't carry a `trace_id`, so trace–metric correlation instead uses the service + time rule:
 
 ```text
 trace.service_name == metric.service_name
@@ -821,11 +984,11 @@ Trace:   service = payment-service, time = 10:00:01
 Metric:  service = payment-service, time = 10:00:04, CPU = 95%
 ```
 
-A 3-second gap on the same service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ `MEDIUM` correlation. Events on different services, or more than 5 seconds apart, are not correlated by this rule. No schema changes were needed ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â `service_name`, `timestamp`, and `event_id` on `NormalizedTelemetry` are sufficient.
+A 3-second gap on the same service → `MEDIUM` correlation. Events on different services, or more than 5 seconds apart, are not correlated by this rule. No schema changes were needed — `service_name`, `timestamp`, and `event_id` on `NormalizedTelemetry` are sufficient.
 
 ### Time / Service-Based Correlation
 
-The service + time rule was generalized into a single reusable function rather than being specific to traceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“metric pairs:
+The service + time rule was generalized into a single reusable function rather than being specific to trace–metric pairs:
 
 ```mermaid
 flowchart TD
@@ -836,11 +999,11 @@ flowchart TD
     D -- Yes --> R["MEDIUM correlation"]
 ```
 
-This single function now covers traceÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Âlog, traceÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Âmetric, logÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Âmetric, and metricÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Âmetric pairs ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â anywhere two events share a service and occur within 5 seconds of each other.
+This single function now covers trace↔log, trace↔metric, log↔metric, and metric↔metric pairs — anywhere two events share a service and occur within 5 seconds of each other.
 
 ### Unified Correlation Service / Pipeline
 
-With traceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“log, traceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“metric, and generic service/time correlation implemented separately, a single entry point was added on top of them:
+With trace–log, trace–metric, and generic service/time correlation implemented separately, a single entry point was added on top of them:
 
 ```python
 def correlate_events(
@@ -854,16 +1017,16 @@ It takes a list of normalized telemetry events and returns every valid correlati
 | Situation | Rule | Strength |
 |---|---|---|
 | Trace + Log, same `trace_id` | Trace-ID match | `STRONG` |
-| Trace + Metric | Same service + ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¤ 5 sec | `MEDIUM` |
-| Any compatible events | Same service + ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¤ 5 sec | `MEDIUM` |
+| Trace + Metric | Same service + ≤ 5 sec | `MEDIUM` |
+| Any compatible events | Same service + ≤ 5 sec | `MEDIUM` |
 
-The service never modifies the telemetry events it's given ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â it only produces relationships between them:
+The service never modifies the telemetry events it's given — it only produces relationships between them:
 
 ```mermaid
 flowchart TD
     IN["NormalizedTelemetry[]"] --> SVC[Correlation Service]
-    SVC --> TL["Trace ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Â Log"]
-    SVC --> TM["Trace ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Â Metric"]
+    SVC --> TL["Trace ↔ Log"]
+    SVC --> TM["Trace ↔ Metric"]
     SVC --> ST["Service + Time"]
     TL --> OUT["CorrelationResult[]"]
     TM --> OUT
@@ -874,13 +1037,13 @@ flowchart TD
 
 | Task | Status |
 |---|---|
-| Inspect normalized telemetry and freeze correlation contract | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define correlation identifiers and matching rules | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| TraceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“log correlation | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| TraceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“metric correlation | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Time / service-based correlation | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Unified correlation service / pipeline | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Correlation tests, final verification & documentation closeout | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
+| Inspect normalized telemetry and freeze correlation contract | ✅ Complete |
+| Define correlation identifiers and matching rules | ✅ Complete |
+| Trace–log correlation | ✅ Complete |
+| Trace–metric correlation | ✅ Complete |
+| Time / service-based correlation | ✅ Complete |
+| Unified correlation service / pipeline | ✅ Complete |
+| Correlation tests, final verification & documentation closeout | ✅ Complete |
 
 ### Final Verification
 
@@ -888,13 +1051,29 @@ flowchart TD
 23 passed
 ```
 
-This confirmed traceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“log correlation via `trace_id` (and the stronger `trace_id` + `span_id` match), traceÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“metric correlation via service and time proximity, the generic service/time rule, and the unified correlation service all work correctly together.
+This confirmed trace–log correlation via `trace_id` (and the stronger `trace_id` + `span_id` match), trace–metric correlation via service and time proximity, the generic service/time rule, and the unified correlation service all work correctly together.
+
+### Worked Examples
+
+| Event A | Event B | Result | Reason |
+|---|---|---|---|
+| Trace `abc123`, span `s1` | Log `abc123`, span `s1` | `VERY_STRONG` | Same trace and span |
+| Trace `abc123`, span `s1` | Log `abc123`, span `s2` | `STRONG` | Same trace |
+| Trace on `payment-service` at 10:00:01 | Metric on `payment-service` at 10:00:04 | `MEDIUM` | Same service, 3 seconds apart |
+| Trace on `payment-service` at 10:00:01 | Metric on `payment-service` at 10:00:12 | None | More than 5 seconds apart |
+| Log on `order-service` | Metric on `payment-service` | None | Different services and no shared trace |
+
+### Interpreting Strength
+
+- A strong identifier match shows that events belong to the same request or operation.
+- A time and service match shows only that events happened close together.
+- Neither result alone proves that one event caused another.
 
 ---
 
 ## Service Topology + Neo4j
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 Transforms relationships observed in normalized telemetry into a persistent service dependency graph in Neo4j. The topology layer provides the structural context required by later RCA, Graph RAG, blast-radius analysis, and dashboard visualization.
 
@@ -933,23 +1112,23 @@ The topology layer sits between normalized telemetry and the future RCA / dashbo
 
 Two primary graph entities were defined.
 
-**Service Node** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â every unique service becomes a node:
+**Service Node** — every unique service becomes a node:
 
 ```text
 Service
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ service_name
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ first_seen
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ last_seen
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ attributes
+├── service_name
+├── first_seen
+├── last_seen
+└── attributes
 ```
 
-**Dependency Edge** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â a relationship between two services:
+**Dependency Edge** — a relationship between two services:
 
 ```text
 Source Service
-      ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-      ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡ DEPENDS_ON
-      ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â¼
+      │
+      │ DEPENDS_ON
+      ▼
 Target Service
 ```
 
@@ -957,18 +1136,18 @@ Dependencies are derived from parent/child service relationships observed within
 
 ```text
 Trace
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ api-gateway   (parent span)
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ payment-service (child span)
+│
+├── api-gateway   (parent span)
+│
+└── payment-service (child span)
 ```
 
 becomes:
 
 ```text
 api-gateway
-      ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-      ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â¼
+      │
+      ▼
 payment-service
 ```
 
@@ -1018,7 +1197,7 @@ DependencyEdge(
 )
 ```
 
-Validation ensures the source and target services are each valid, and that source and target cannot be the same service (no `payment-service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ payment-service` self-dependency).
+Validation ensures the source and target services are each valid, and that source and target cannot be the same service (no `payment-service → payment-service` self-dependency).
 
 **`TopologyResponse`**
 
@@ -1068,7 +1247,7 @@ If a service doesn't exist, a new node is created:
 })
 ```
 
-If it already exists, the existing node is reused: `first_seen` is preserved as the earliest observation and `last_seen` is updated to the latest one ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â so repeated observations never create duplicate service nodes.
+If it already exists, the existing node is reused: `first_seen` is preserved as the earliest observation and `last_seen` is updated to the latest one — so repeated observations never create duplicate service nodes.
 
 ### Dependency-Edge Creation / Upsert
 
@@ -1076,9 +1255,9 @@ Dependency relationships are represented as `(:Service)-[:DEPENDS_ON]->(:Service
 
 ```text
 api-gateway
-     ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-     ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡ DEPENDS_ON
-     ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â¼
+     │
+     │ DEPENDS_ON
+     ▼
 payment-service
 ```
 
@@ -1088,7 +1267,7 @@ The relationship stores `first_seen` and `last_seen`. Repeated observations of t
 pytest -q tests/test_topology_service.py
 ```
 
-**1 passed** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â confirms Neo4j actually creates a `test-api-service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ DEPENDS_ON ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ test-database-service` relationship, i.e. TraceRCA can create two `Service` nodes, create a `DEPENDS_ON` relationship between them, store `first_seen`/`last_seen`, and use `MERGE` to prevent duplicate dependency edges against a real Neo4j database.
+**1 passed** — confirms Neo4j actually creates a `test-api-service → DEPENDS_ON → test-database-service` relationship, i.e. TraceRCA can create two `Service` nodes, create a `DEPENDS_ON` relationship between them, store `first_seen`/`last_seen`, and use `MERGE` to prevent duplicate dependency edges against a real Neo4j database.
 
 ### Topology Construction Pipeline
 
@@ -1106,7 +1285,7 @@ Trace parent/child relationships are also converted into service dependencies:
 ```text
 Parent Span
 api-gateway
-     ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Å“
+     ↓
 Child Span
 payment-service
 ```
@@ -1115,13 +1294,13 @@ becomes:
 
 ```text
 api-gateway
-     ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-     ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡ DEPENDS_ON
-     ÃƒÂ¢Ã¢â‚¬â€œÃ‚Â¼
+     │
+     │ DEPENDS_ON
+     ▼
 payment-service
 ```
 
-The builder does **not** create a dependency when either service name is missing, the events are not trace events, or both spans belong to the same service ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â ensuring topology relationships are based on meaningful trace structure rather than simple temporal proximity.
+The builder does **not** create a dependency when either service name is missing, the events are not trace events, or both spans belong to the same service — ensuring topology relationships are based on meaningful trace structure rather than simple temporal proximity.
 
 ### Topology Query / Retrieval
 
@@ -1170,7 +1349,7 @@ flowchart LR
     DASH --> VIZ[Graph Visualization]
 ```
 
-The dashboard will eventually visualize chains such as `Frontend ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ API ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Order Service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Payment Service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Database` without the frontend needing to understand Neo4j or Cypher.
+The dashboard will eventually visualize chains such as `Frontend → API → Order Service → Payment Service → Database` without the frontend needing to understand Neo4j or Cypher.
 
 ### Topology Testing & Verification
 
@@ -1193,7 +1372,7 @@ A full regression run was then executed across the entire project:
 pytest -q
 ```
 
-**92 passed, 6 warnings** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â confirming the new Neo4j/topology functionality did not break existing telemetry ingestion, normalization, correlation, or other project functionality. The warnings were dependency deprecation warnings, not test failures.
+**92 passed, 6 warnings** — confirming the new Neo4j/topology functionality did not break existing telemetry ingestion, normalization, correlation, or other project functionality. The warnings were dependency deprecation warnings, not test failures.
 
 ```mermaid
 flowchart TD
@@ -1216,22 +1395,49 @@ Service topology completes the structural foundation required by the later RCA a
 
 | Task | Status |
 |---|---|
-| Inspect correlation output and define topology contract | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define service-node and dependency-edge schemas | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Set up Neo4j infrastructure | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Configure Neo4j connection layer | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Implement service-node creation/upsert | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Implement dependency-edge creation/upsert | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Build topology construction service/pipeline | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Add topology query/retrieval | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Add topology tests + integration verification | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Final verification + documentation closeout | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
+| Inspect correlation output and define topology contract | ✅ Complete |
+| Define service-node and dependency-edge schemas | ✅ Complete |
+| Set up Neo4j infrastructure | ✅ Complete |
+| Configure Neo4j connection layer | ✅ Complete |
+| Implement service-node creation/upsert | ✅ Complete |
+| Implement dependency-edge creation/upsert | ✅ Complete |
+| Build topology construction service/pipeline | ✅ Complete |
+| Add topology query/retrieval | ✅ Complete |
+| Add topology tests + integration verification | ✅ Complete |
+| Final verification + documentation closeout | ✅ Complete |
+
+### Useful Cypher Queries (Illustrative)
+
+Services that a given service depends on:
+
+```cypher
+MATCH (s:Service {service_name: "order-service"})-[:DEPENDS_ON]->(t:Service)
+RETURN t.service_name
+```
+
+Services that depend on a given service:
+
+```cypher
+MATCH (s:Service)-[:DEPENDS_ON]->(t:Service {service_name: "payment-service"})
+RETURN s.service_name
+```
+
+Dependency paths up to two hops:
+
+```cypher
+MATCH path = (s:Service {service_name: "api-gateway"})-[:DEPENDS_ON*1..2]->(t:Service)
+RETURN path
+```
+
+### Reading Edge Direction
+
+`A -[:DEPENDS_ON]-> B` means A depends on B. If B fails, A may be affected. This is *potential* impact and needs telemetry evidence before it is treated as observed impact.
 
 ---
 
 ## Basic Anomaly Detection
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
 Completes the final layer of the Part 1 Observability Foundation by detecting abnormal behavior across latency, error rates, and telemetry metrics.
 
@@ -1241,17 +1447,17 @@ The anomaly detection layer compares observed telemetry behavior against an expe
 
 ```text
 Observed Telemetry
-        ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Å“
+        ↓
 Expected Baseline
-        ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Å“
+        ↓
 Deviation Calculation
-        ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Å“
+        ↓
 Threshold Evaluation
-        ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬Å“
+        ↓
 Anomaly
 ```
 
-An anomaly is defined as a telemetry observation whose behavior significantly deviates from the expected behavior of a service. The initial implementation deliberately uses simple, explainable threshold-based detection rather than machine-learning-based anomaly detection ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â this keeps the system explainable, which matters later when anomaly detection feeds into RCA:
+An anomaly is defined as a telemetry observation whose behavior significantly deviates from the expected behavior of a service. The initial implementation deliberately uses simple, explainable threshold-based detection rather than machine-learning-based anomaly detection — this keeps the system explainable, which matters later when anomaly detection feeds into RCA:
 
 ```mermaid
 flowchart TD
@@ -1297,14 +1503,14 @@ deviation = |observed - expected| / expected
 | Deviation | Severity |
 |---|---|
 | < 50% | Normal |
-| 50% ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ <100% | LOW |
-| 100% ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ <200% | MEDIUM |
-| ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ 200% | HIGH |
+| 50% – <100% | LOW |
+| 100% – <200% | MEDIUM |
+| ≥ 200% | HIGH |
 
 ```text
-Expected = 100 ms, Observed = 180 ms, Deviation = 80%   ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ LOW
-Expected = 100 ms, Observed = 250 ms, Deviation = 150%  ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ MEDIUM
-Expected = 100 ms, Observed = 350 ms, Deviation = 250%  ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ HIGH
+Expected = 100 ms, Observed = 180 ms, Deviation = 80%   → LOW
+Expected = 100 ms, Observed = 250 ms, Deviation = 150%  → MEDIUM
+Expected = 100 ms, Observed = 350 ms, Deviation = 250%  → HIGH
 ```
 
 Invalid values such as a zero expected latency (which would require dividing by zero) or a negative observed latency are rejected.
@@ -1320,13 +1526,13 @@ deviation = |observed_error_rate - expected_error_rate|
 | Deviation | Severity |
 |---|---|
 | < 5 percentage points | Normal |
-| 5 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ <10 | LOW |
-| 10 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ <20 | MEDIUM |
-| ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ 20 | HIGH |
+| 5 – <10 | LOW |
+| 10 – <20 | MEDIUM |
+| ≥ 20 | HIGH |
 
 ```text
-Expected error rate = 2%, Observed = 15%  ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ deviation = 13 points ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ MEDIUM
-Expected error rate = 2%, Observed = 4%   ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ deviation = 2 points  ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Normal
+Expected error rate = 2%, Observed = 15%  → deviation = 13 points → MEDIUM
+Expected error rate = 2%, Observed = 4%   → deviation = 2 points  → Normal
 ```
 
 Observed and expected error rates must be between 0 and 100.
@@ -1342,12 +1548,12 @@ deviation = |observed - expected| / |expected|
 | Deviation | Severity |
 |---|---|
 | < 50% | Normal |
-| 50% ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ <100% | LOW |
-| 100% ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“ <200% | MEDIUM |
-| ÃƒÂ¢Ã¢â‚¬Â°Ã‚Â¥ 200% | HIGH |
+| 50% – <100% | LOW |
+| 100% – <200% | MEDIUM |
+| ≥ 200% | HIGH |
 
 ```text
-Expected CPU = 40, Observed CPU = 100, Deviation = 150% ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ MEDIUM
+Expected CPU = 40, Observed CPU = 100, Deviation = 150% → MEDIUM
 ```
 
 A zero expected metric value is rejected, since relative deviation cannot be calculated against it.
@@ -1371,9 +1577,9 @@ This gives the anomaly-detection layer one consistent entry point and prepares i
 
 ```text
 backend/app/telemetry/
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ anomaly.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ anomaly_detector.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ anomaly_service.py
+├── anomaly.py
+├── anomaly_detector.py
+└── anomaly_service.py
 ```
 
 ### Anomaly Detection Testing & Verification
@@ -1390,7 +1596,7 @@ A full regression run was then executed across the entire project:
 pytest -q
 ```
 
-**111 passed, 6 warnings** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the warnings are dependency/deprecation warnings and did not cause test failures.
+**111 passed, 6 warnings** — the warnings are dependency/deprecation warnings and did not cause test failures.
 
 ### Part 1 Final Output
 
@@ -1413,20 +1619,40 @@ Part 1 now provides the structured observability foundation required by the AI R
 
 | Task | Status |
 |---|---|
-| Inspect topology output and freeze anomaly contract | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define anomaly schema | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Implement latency anomaly detection | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Implement error-rate anomaly detection | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Implement metric anomaly detection | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Build unified anomaly detection service | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Add anomaly detection tests | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Final verification & documentation closeout | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
+| Inspect topology output and freeze anomaly contract | ✅ Complete |
+| Define anomaly schema | ✅ Complete |
+| Implement latency anomaly detection | ✅ Complete |
+| Implement error-rate anomaly detection | ✅ Complete |
+| Implement metric anomaly detection | ✅ Complete |
+| Build unified anomaly detection service | ✅ Complete |
+| Add anomaly detection tests | ✅ Complete |
+| Final verification & documentation closeout | ✅ Complete |
+
+### Additional Worked Examples
+
+| Type | Expected | Observed | Deviation | Result |
+|---|---|---|---|---|
+| Latency | 200 ms | 260 ms | 30% | Normal |
+| Latency | 200 ms | 300 ms | 50% | LOW |
+| Latency | 200 ms | 400 ms | 100% | MEDIUM |
+| Latency | 200 ms | 600 ms | 200% | HIGH |
+| Error rate | 1% | 6% | 5 points | LOW |
+| Error rate | 1% | 11% | 10 points | MEDIUM |
+| Error rate | 1% | 21% | 20 points | HIGH |
+| Metric | 50 | 60 | 20% | Normal |
+| Metric | 50 | 150 | 200% | HIGH |
+
+### Strengths and Limits of Threshold Detection
+
+- **Strengths:** simple, predictable, easy to explain, and easy to test.
+- **Limits:** depends on a good baseline and does not learn seasonal or daily patterns.
+- **Note:** latency and metric formulas use an absolute difference, so a large drop can also be flagged.
 
 ---
 
 ## Dashboard
 
-**Status:** ÃƒÂ°Ã…Â¸Ã¢â‚¬ÂÃ¢â‚¬Å¾ In progress
+**Status:** 🔄 In progress
 
 With Part 1's observability foundation complete, a dashboard is being added so the ingested, normalized, correlated, topology, and anomaly data can actually be seen and explored. The dashboard reuses Part 1's existing services rather than duplicating their logic or introducing fake data.
 
@@ -1435,7 +1661,7 @@ With Part 1's observability foundation complete, a dashboard is being added so t
 ```mermaid
 flowchart TD
     T[Test Microservices] --> OT[OpenTelemetry]
-    OT --> P1["TraceRCA Part 1 (Ingestion ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Normalization ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Correlation ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Topology ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Anomaly Detection)"]
+    OT --> P1["TraceRCA Part 1 (Ingestion → Normalization → Correlation → Topology → Anomaly Detection)"]
     P1 --> PG[(PostgreSQL / Redis)]
     P1 --> N4J[(Neo4j)]
     PG --> API[FastAPI Dashboard APIs]
@@ -1456,8 +1682,8 @@ flowchart LR
 
 | Layer | Responsibility |
 |---|---|
-| **Presentation** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Next.js | Dashboard, Traces, Logs, Metrics, Topology, Anomalies, Service pages |
-| **API** ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â FastAPI | Dashboard endpoints, request validation, response schemas |
+| **Presentation** — Next.js | Dashboard, Traces, Logs, Metrics, Topology, Anomalies, Service pages |
+| **API** — FastAPI | Dashboard endpoints, request validation, response schemas |
 | **TraceRCA Services** | Telemetry, normalization, correlation, topology, anomaly detection (all from Part 1) |
 | **Data** | PostgreSQL, Redis, Neo4j |
 
@@ -1472,9 +1698,9 @@ flowchart TD
 
 ### Design Principles
 
-- The frontend never accesses PostgreSQL, Redis, or Neo4j directly ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â only through FastAPI.
+- The frontend never accesses PostgreSQL, Redis, or Neo4j directly — only through FastAPI.
 - The dashboard does not duplicate or change Part 1 logic; it adds a thin **Dashboard Router** and **Dashboard Service** on top of it.
-- No endpoint returns hard-coded or fake data ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â each one is mapped to a real, existing Part 1 source before it's built.
+- No endpoint returns hard-coded or fake data — each one is mapped to a real, existing Part 1 source before it's built.
 - A query/repository layer for dashboard-style reads didn't previously exist (ingestion and normalization only wrote and transformed `TelemetryEvent`, never queried it back), so a small read-only dashboard service layer was introduced rather than placing SQL queries directly in the API routes.
 
 ### Storage Responsibilities
@@ -1487,7 +1713,7 @@ flowchart TD
 
 The dashboard does not introduce another database.
 
-### Dashboard Sections ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Data Source
+### Dashboard Sections → Data Source
 
 | Dashboard section | Source |
 |---|---|
@@ -1495,12 +1721,12 @@ The dashboard does not introduce another database.
 | Traces | Normalized trace telemetry |
 | Logs | Normalized log telemetry |
 | Metrics | Normalized metric telemetry |
-| Topology | Topology service ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ Neo4j |
+| Topology | Topology service → Neo4j |
 | Anomalies | Anomaly detection output |
 | Service details | Combination of existing telemetry, topology, and anomaly data |
 | Trace details | Trace/span data |
-| Root Cause | Part 2 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â placeholder |
-| Auto-Healing | Part 3 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â placeholder |
+| Root Cause | Part 2 — placeholder |
+| Auto-Healing | Part 3 — placeholder |
 
 ### Dashboard API Contracts
 
@@ -1564,34 +1790,34 @@ Representative response shapes:
 `/dashboard/topology` reuses the existing `TopologyResponse` (`services` + `dependencies`) rather than inventing a second topology structure. A few deliberate omissions and open items from this contract:
 
 - `/dashboard/logs` does not include a `level` field, since the current log schema doesn't guarantee one.
-- The retrieval/persistence mechanism behind `/dashboard/anomalies` isn't finalized yet ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â anomaly detection exists but isn't currently wired into an application flow that persists its results, so this is marked as an open item for end-to-end integration rather than papered over with a fake table.
+- The retrieval/persistence mechanism behind `/dashboard/anomalies` isn't finalized yet — anomaly detection exists but isn't currently wired into an application flow that persists its results, so this is marked as an open item for end-to-end integration rather than papered over with a fake table.
 - Telemetry endpoints are planned to eventually support `service_name`, `start_time`, `end_time`, `limit`, and `offset` query parameters (e.g. `GET /dashboard/traces?service_name=payment-service`), added once the basic real-data endpoints are in place.
 
 ### Frontend Structure
 
 ```text
 Next.js
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ App Layout
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Sidebar
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Topbar
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Main Content
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Dashboard
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Traces
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Logs
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Metrics
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Topology
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Anomalies
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Root Cause
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Auto-Healing
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Alerts
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ Settings
+│
+├── App Layout
+│   ├── Sidebar
+│   ├── Topbar
+│   └── Main Content
+│
+├── Dashboard
+├── Traces
+├── Logs
+├── Metrics
+├── Topology
+├── Anomalies
+├── Root Cause
+├── Auto-Healing
+├── Alerts
+└── Settings
 ```
 
 ### Demo Microservice
 
-A small demo microservice generates synthetic traces, logs, and metrics (including parent-child span relationships) against the Telemetry Ingestion API, so the dashboard ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â topology in particular ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â can be verified against real, flowing telemetry rather than fixtures.
+A small demo microservice generates synthetic traces, logs, and metrics (including parent-child span relationships) against the Telemetry Ingestion API, so the dashboard — topology in particular — can be verified against real, flowing telemetry rather than fixtures.
 
 ```bash
 cd demo-microservice
@@ -1603,23 +1829,33 @@ uvicorn main:app --reload --port 8001
 
 | Task | Status |
 |---|---|
-| Freeze dashboard requirements | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define dashboard architecture | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define API contracts | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Define frontend pages/components | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete |
-| Dashboard backend APIs | ÃƒÂ°Ã…Â¸Ã¢â‚¬ÂÃ¢â‚¬Å¾ In progress ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â topology endpoint verified end to end |
-| Next.js dashboard | ÃƒÂ°Ã…Â¸Ã¢â‚¬ÂÃ¢â‚¬Å¾ In progress ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â topology view verified |
-| Test microservices | ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â demo microservice producing synthetic telemetry |
-| End-to-end integration | ÃƒÂ°Ã…Â¸Ã¢â‚¬ÂÃ¢â‚¬Å¾ In progress ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â topology verified; full pipeline not yet verified |
-| Dashboard polish | ÃƒÂ¢Ã‚ÂÃ‚Â³ Planned |
+| Freeze dashboard requirements | ✅ Complete |
+| Define dashboard architecture | ✅ Complete |
+| Define API contracts | ✅ Complete |
+| Define frontend pages/components | ✅ Complete |
+| Dashboard backend APIs | 🔄 In progress — topology endpoint verified end to end |
+| Next.js dashboard | 🔄 In progress — topology view verified |
+| Test microservices | ✅ Complete — demo microservice producing synthetic telemetry |
+| End-to-end integration | 🔄 In progress — topology verified; full pipeline not yet verified |
+| Dashboard polish | ⏳ Planned |
+
+### Suggested Investigation Walkthrough
+
+1. Open the overview and check backend, PostgreSQL, and Neo4j status.
+2. Review services and identify unusual error counts or durations.
+3. Open the topology view and note the dependencies of the suspect service.
+4. Submit an investigation for the relevant time window on the incidents page.
+5. Read evidence status and limitations before reading candidates.
+6. Check supporting and contradictory evidence for each candidate.
+7. Treat the result as a hypothesis and verify it independently.
 
 ---
 
 ## Part 1 Final Verification
 
-**Status:** ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ Complete
+**Status:** ✅ Complete
 
-All of Part 1's observability layers ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â telemetry ingestion, normalization, correlation, service topology, and basic anomaly detection ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â are implemented and verified together.
+All of Part 1's observability layers — telemetry ingestion, normalization, correlation, service topology, and basic anomaly detection — are implemented and verified together.
 
 ### Final Test Results
 
@@ -1633,7 +1869,7 @@ All of Part 1's observability layers ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â tele
 
 ### Verified Dashboard Topology
 
-The dashboard successfully displays three services ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â `api-gateway`, `demo-payment-service`, `payment-service` ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â and two observed dependencies: `api-gateway ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ demo-payment-service` and `api-gateway ÃƒÂ¢Ã¢â‚¬Â Ã¢â‚¬â„¢ payment-service`. The dependency between `api-gateway` and `demo-payment-service` was verified using synthetic parent-child trace spans submitted by the demo microservice.
+The dashboard successfully displays three services — `api-gateway`, `demo-payment-service`, `payment-service` — and two observed dependencies: `api-gateway → demo-payment-service` and `api-gateway → payment-service`. The dependency between `api-gateway` and `demo-payment-service` was verified using synthetic parent-child trace spans submitted by the demo microservice.
 
 ### Verified Data Flow
 
@@ -1659,7 +1895,7 @@ flowchart TD
 
 ### Next Development Phase
 
-**Part 2 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â AI Root Cause Intelligence**
+**Part 2 — AI Root Cause Intelligence**
 
 The next phase builds on the completed observability foundation to connect correlated telemetry, service dependencies, temporal evidence, and causal inference into an explainable root-cause analysis workflow.
 
@@ -1669,76 +1905,76 @@ The next phase builds on the completed observability foundation to connect corre
 
 ```text
 TraceRCA-AI/
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ backend/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ __init__.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ app/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ __init__.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ main.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ api/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ routes/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ health.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ cache/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ dependencies.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ redis_client.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ core/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ config.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ dashboard/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ router.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ db/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ base.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ database.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ models.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ neo4j.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ telemetry/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ models.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ tracing.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ schemas.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ normalized.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ normalizers.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ correlation.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ correlation_service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ topology.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ topology_service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ topology_builder.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ anomaly.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ anomaly_detector.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ anomaly_service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ alembic/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ env.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡       ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ versions/
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ demo-microservice/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ main.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ frontend/              # Next.js dashboard (Dashboard, Traces, Logs,
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡                           # Metrics, Topology, Anomalies, Root Cause,
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡                           # Auto-Healing, Alerts, Settings)
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ tests/
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_health.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_database_connection.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_redis.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_tracing.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_telemetry_models.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_ingestion_service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_telemetry_api.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_telemetry_integration.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_normalized_telemetry.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_trace_normalizer.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_log_normalizer.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_metric_normalizer.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_normalization_service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_correlation.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_topology.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_topology_service.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬Å¡   ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ test_anomaly_detection.py
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ docs/
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ scripts/
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ .env.example
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ .gitignore
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ alembic.ini
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ pyproject.toml
-ÃƒÂ¢Ã¢â‚¬ÂÃ…â€œÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ requirements.txt
-ÃƒÂ¢Ã¢â‚¬ÂÃ¢â‚¬ÂÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ÃƒÂ¢Ã¢â‚¬ÂÃ¢â€šÂ¬ README.md
+├── backend/
+│   ├── __init__.py
+│   ├── app/
+│   │   ├── __init__.py
+│   │   ├── main.py
+│   │   ├── api/
+│   │   │   └── routes/
+│   │   │       └── health.py
+│   │   ├── cache/
+│   │   │   ├── dependencies.py
+│   │   │   └── redis_client.py
+│   │   ├── core/
+│   │   │   └── config.py
+│   │   ├── dashboard/
+│   │   │   ├── router.py
+│   │   │   └── service.py
+│   │   ├── db/
+│   │   │   ├── base.py
+│   │   │   ├── database.py
+│   │   │   ├── models.py
+│   │   │   └── neo4j.py
+│   │   └── telemetry/
+│   │       ├── models.py
+│   │       ├── tracing.py
+│   │       ├── schemas.py
+│   │       ├── service.py
+│   │       ├── normalized.py
+│   │       ├── normalizers.py
+│   │       ├── correlation.py
+│   │       ├── correlation_service.py
+│   │       ├── topology.py
+│   │       ├── topology_service.py
+│   │       ├── topology_builder.py
+│   │       ├── anomaly.py
+│   │       ├── anomaly_detector.py
+│   │       └── anomaly_service.py
+│   └── alembic/
+│       ├── env.py
+│       └── versions/
+├── demo-microservice/
+│   └── main.py
+├── frontend/              # Next.js dashboard (Dashboard, Traces, Logs,
+│                           # Metrics, Topology, Anomalies, Root Cause,
+│                           # Auto-Healing, Alerts, Settings)
+├── tests/
+│   ├── test_health.py
+│   ├── test_database_connection.py
+│   ├── test_redis.py
+│   ├── test_tracing.py
+│   ├── test_telemetry_models.py
+│   ├── test_ingestion_service.py
+│   ├── test_telemetry_api.py
+│   ├── test_telemetry_integration.py
+│   ├── test_normalized_telemetry.py
+│   ├── test_trace_normalizer.py
+│   ├── test_log_normalizer.py
+│   ├── test_metric_normalizer.py
+│   ├── test_normalization_service.py
+│   ├── test_correlation.py
+│   ├── test_topology.py
+│   ├── test_topology_service.py
+│   └── test_anomaly_detection.py
+├── docs/
+├── scripts/
+├── .env.example
+├── .gitignore
+├── alembic.ini
+├── pyproject.toml
+├── requirements.txt
+└── README.md
 ```
 
 ---
@@ -1783,6 +2019,29 @@ If `docker` commands aren't recognized in PowerShell, add Docker to the `PATH` f
 $env:Path += ";C:\Program Files\Docker\Docker\resources\bin"
 ```
 
+### Setup Verification Checklist
+
+- [ ] Dependencies installed without errors.
+- [ ] `.env` created from `.env.example` and kept out of Git.
+- [ ] PostgreSQL and Redis are running.
+- [ ] Migrations applied with `alembic upgrade head`.
+- [ ] Neo4j container is running and reachable on ports `7474` and `7687`.
+- [ ] API starts with `uvicorn`.
+- [ ] Interactive API docs open at `http://localhost:8000/docs` (FastAPI default, unless disabled).
+- [ ] `pytest -q` completes.
+
+### Common Problems
+
+| Problem | What to check |
+|---|---|
+| Database connection error | Database URL in `.env` and PostgreSQL service |
+| Neo4j connection error | Container status and credentials |
+| `docker` not recognized | `PATH` setting shown below |
+| Port already in use | Stop the other process or choose another port |
+| RCA job stays `QUEUED` | Confirm the standalone RCA worker is running |
+
+---
+
 ## Testing
 
 ```bash
@@ -1822,7 +2081,7 @@ Normalized telemetry model	normalized.py	Not yet inspected
 Database models and remaining service contracts	Relevant files	Still to verify
 No code changes have been made during these inspections.
 2. Proposed Part 2 milestone breakdown
-I recommend 5 milestones, M10ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“M14, with approximately 25 implementation steps. This is our proposed plan; we will finalize the individual steps after inspecting the remaining code.
+I recommend 5 milestones, M10–M14, with approximately 25 implementation steps. This is our proposed plan; we will finalize the individual steps after inspecting the remaining code.
 M10
 
 Incident Context and Evidence
@@ -1975,11 +2234,11 @@ Exit criterion: RCA reports include impact analysis and the complete Part 2 pipe
 
 What are we going to do in Part 2?
 Milestone	What we will build
-M10 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Incident Evidence	Collect related traces, logs, metrics, anomalies, and service information for an incident.
-M11 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Causal Inference	Analyze event timing and service dependencies to identify plausible causes of a failure.
-M12 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Graph RAG	Use the Neo4j service topology and relevant telemetry evidence to support investigations.
-M13 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â RCA Engine	Rank possible root causes and return explanations, supporting evidence, and confidence scores through an API.
-M14 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Blast Radius & Testing	Identify affected services and validate the complete RCA workflow using your existing demo microservice.
+M10 — Incident Evidence	Collect related traces, logs, metrics, anomalies, and service information for an incident.
+M11 — Causal Inference	Analyze event timing and service dependencies to identify plausible causes of a failure.
+M12 — Graph RAG	Use the Neo4j service topology and relevant telemetry evidence to support investigations.
+M13 — RCA Engine	Rank possible root causes and return explanations, supporting evidence, and confidence scores through an API.
+M14 — Blast Radius & Testing	Identify affected services and validate the complete RCA workflow using your existing demo microservice.
 How will the finished system work?
 1. A service experiences a failure
 Example: payment-service becomes slow.
@@ -2034,6 +2293,19 @@ Test	What it protects
 2	Missing-evidence handling
 3	Telemetry and correlation storage
 4	Anomaly association
+
+### Testing Approach
+
+| Level | Purpose |
+|---|---|
+| Unit tests | Check one schema, rule, or function |
+| API tests | Check status codes and response contracts |
+| Integration tests | Check behaviour with real PostgreSQL or Neo4j |
+| Regression run | Ensure new work did not break earlier features |
+| Runtime verification | Check real jobs and browser behaviour |
+
+Test counts recorded in this document were captured at different milestones, so they differ from section to section.
+
 ---
 
 ## RCA Development Status - October 2026
@@ -2172,7 +2444,7 @@ The implementation preserves the existing D2.5 ranking and D2.6 confidence-scori
 
 **D2.7 status: COMPLETE** for the documented Graph RAG retrieval and explanation acceptance criteria. Automated regression tests passed, while controlled-fault diagnosis and broader live-system validation remain separate verification tasks.
 
-**Next milestone: D2.8 â€” RCA API and Worker Orchestration.** This milestone covers asynchronous RCA job submission, job-status retrieval, worker processing, and structured result delivery.
+**Next milestone: D2.8 — RCA API and Worker Orchestration.** This milestone covers asynchronous RCA job submission, job-status retrieval, worker processing, and structured result delivery.
 
 
 ### Phase B - Frontend Dashboard
@@ -2209,7 +2481,7 @@ Implemented the main TraceRCA AI dashboard shell and navigation.
 
 **Topology direction convention:**
 
-`source_service â†’ target_service`
+`source_service → target_service`
 
 The source service depends on the target service.
 
@@ -2250,8 +2522,8 @@ Implemented the incident investigation interface for submitting incidents to the
 
 The frontend uses the existing backend endpoints:
 
-- `POST /rca/jobs` â€” Submit an RCA investigation.
-- `GET /rca/jobs/{job_id}` â€” Retrieve the asynchronous RCA job status and result.
+- `POST /rca/jobs` — Submit an RCA investigation.
+- `GET /rca/jobs/{job_id}` — Retrieve the asynchronous RCA job status and result.
 
 Existing dashboard endpoints remain available:
 
@@ -2523,10 +2795,10 @@ The no-candidates state and investigation form were verified in the browser. The
 **Scope Boundary:** Part 3 Auto-Healing remains outside Phase B.
 
 
-## B6 â€” Evidence and Confidence Visualization: COMPLETE
+## B6 — Evidence and Confidence Visualization: COMPLETE
 
 **Status:** COMPLETE  
-**Phase:** Phase B â€” Frontend Dashboard  
+**Phase:** Phase B — Frontend Dashboard  
 **Completion Date:** 30 October 2026
 
 ### Objective
@@ -2634,14 +2906,14 @@ This prevents an empty telemetry result from being incorrectly labelled as a ret
 
 ### Final Outcome
 
-B6 â€” Evidence and Confidence Visualization is COMPLETE. The dashboard now provides an incident-level evidence overview with accurate source availability states, telemetry breakdowns, correlation information, temporal classifications, and empty-evidence handling.
+B6 — Evidence and Confidence Visualization is COMPLETE. The dashboard now provides an incident-level evidence overview with accurate source availability states, telemetry breakdowns, correlation information, temporal classifications, and empty-evidence handling.
 
-**Next Planned Milestone:** B7 â€” Service Topology and Dependency Visualization.
+**Next Planned Milestone:** B7 — Service Topology and Dependency Visualization.
 
-## B7 â€” Service Topology and Dependency Visualization: COMPLETE
+## B7 — Service Topology and Dependency Visualization: COMPLETE
 
 **Status:** Complete  
-**Phase:** Phase B â€” Frontend Dashboard  
+**Phase:** Phase B — Frontend Dashboard  
 **Completion Date:** 30 October 2026
 
 ### Objective
@@ -2682,7 +2954,7 @@ Features:
 
 Dependency direction follows the backend contract:
 
-`source_service â†’ target_service`
+`source_service → target_service`
 
 Meaning:
 
@@ -2798,15 +3070,15 @@ No backend topology engine rebuild or new API endpoint was required.
 
 ### Final Status
 
-**B7 â€” Service Topology and Dependency Visualization: COMPLETE**
+**B7 — Service Topology and Dependency Visualization: COMPLETE**
 
 The dedicated service topology interface has been implemented, integrated with the existing backend, and verified using live topology data.
 
 
-## B8 â€” Graph RAG Explanation Interface
+## B8 — Graph RAG Explanation Interface
 
 **Status:** COMPLETE  
-**Phase:** B â€” Frontend Dashboard  
+**Phase:** B — Frontend Dashboard  
 **Milestone:** B8  
 **Objective:** Integrate the backend Graph RAG explanation pipeline into the incident investigation dashboard and present evidence-grounded root-cause reasoning.
 
@@ -2818,25 +3090,25 @@ The implementation reuses the existing FastAPI RCA APIs and does not introduce a
 
 ### Implementation Details
 
-**B8.1 â€” Backend Graph RAG and Explanation Contract Audit**
+**B8.1 — Backend Graph RAG and Explanation Contract Audit**
 - Audited telemetry evidence retrieval.
 - Inspected candidate graph evidence retrieval and dependency-path analysis.
 - Reviewed the RCA explanation pipeline and response schemas.
 - Verified that explanations are generated from retrieved telemetry, topology and RCA analysis results.
 - Confirmed that graph relationships and temporal ordering are contextual evidence, not independent proof of causation.
 
-**B8.2 â€” Frontend Explanation Data Models and API Integration Audit**
+**B8.2 — Frontend Explanation Data Models and API Integration Audit**
 - Audited the existing RCA response contract.
 - Identified and corrected the frontend type mismatch for ranking reasons.
 - Reviewed candidate explanations, confidence assessments, graph context and temporal context.
 - Confirmed candidate explanations are matched using candidate IDs.
 
-**B8.3 â€” Explanation Interface Foundation**
+**B8.3 — Explanation Interface Foundation**
 - Added typed frontend models for ranking reasons, evidence summaries, temporal context and graph context.
 - Integrated structured ranking explanation rendering.
 - Preserved the existing incident investigation workflow.
 
-**B8.4 â€” Graph Context and Dependency Explanation**
+**B8.4 — Graph Context and Dependency Explanation**
 - Added topology availability information.
 - Displayed incident service and candidate relationship.
 - Presented retrieved graph paths and dependency edges.
@@ -2844,14 +3116,14 @@ The implementation reuses the existing FastAPI RCA APIs and does not introduce a
 - Preserved the original source-to-target dependency direction.
 - Added explicit clarification that structural dependencies do not establish causation.
 
-**B8.5 â€” Supporting and Contradictory Evidence Visualization**
+**B8.5 — Supporting and Contradictory Evidence Visualization**
 - Replaced raw JSON evidence presentation with structured evidence cards.
 - Displayed evidence ID, event type, service, operation, timestamp and available event details.
 - Presented supporting and contradictory evidence separately.
 - Added temporal context with BEFORE, AT, AFTER and UNCLASSIFIED positions.
 - Preserved unresolved evidence identifiers.
 
-**B8.6 â€” Reasoning, Limitations and Confidence Interpretation**
+**B8.6 — Reasoning, Limitations and Confidence Interpretation**
 - Displayed heuristic ranking scores.
 - Displayed evidence confidence score and confidence level.
 - Presented evidence-quality dimensions and confidence limitations.
@@ -2861,7 +3133,7 @@ The implementation reuses the existing FastAPI RCA APIs and does not introduce a
 - Preserved candidate-level and investigation-level limitations.
 - Corrected the corrupted confidence-level separator.
 
-**B8.7 â€” Integration and Regression Verification**
+**B8.7 — Integration and Regression Verification**
 - Verified backend health and asynchronous RCA job submission.
 - Started and verified the standalone RCA worker.
 - Tested Redis Streams job processing.
@@ -2919,7 +3191,7 @@ A real asynchronous RCA job was submitted for `payment-service`.
 - Root-cause candidates: 0
 - Candidate explanations: 0
 
-The frontend was also verified using the equivalent IST investigation window, 17:26â€“17:36 on 30 October 2026, corresponding to 11:56â€“12:06 UTC.
+The frontend was also verified using the equivalent IST investigation window, 17:26–17:36 on 30 October 2026, corresponding to 11:56–12:06 UTC.
 
 ### Known Limitations
 
@@ -2931,7 +3203,7 @@ The frontend was also verified using the equivalent IST investigation window, 17
 
 ### B8 Completion Statement
 
-B8 â€” Graph RAG Explanation Interface is COMPLETE.
+B8 — Graph RAG Explanation Interface is COMPLETE.
 
 The frontend explanation interface has been integrated with the existing RCA backend, real asynchronous processing has been verified, and frontend and backend regression checks have passed.
 
@@ -2939,7 +3211,7 @@ No fabricated root-cause candidates or explanations were introduced. The impleme
 
 Part 3 Auto-Healing remains outside the scope of Phase B.
 
-## Part 1 â€” Backend API Integration
+## Part 1 — Backend API Integration
 
 **Status: COMPLETED**
 
@@ -2999,7 +3271,7 @@ Part 1 integrates the existing remediation services with the FastAPI backend and
 
 All nine milestones have been completed. Backend remediation APIs are registered, integration-tested, and verified through the full project regression suite.
 
-**Next Phase:** Part 2 â€” Authentication and Authorization Integration.
+**Next Phase:** Part 2 — Authentication and Authorization Integration.
 
 ---
 
@@ -3106,3 +3378,291 @@ Implemented components:
 Real service-specific recovery integrations remain a separate implementation step and require explicit integration design and approval.
 
 See `docs/architecture/ADR-002-generic-recovery-adapter-architecture.md` for the architecture decision and implementation boundaries.
+
+---
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| Trace | The full journey of one request across services |
+| Span | One operation inside a trace |
+| Parent span | The span that initiated a child span |
+| Log | A timestamped message from a service |
+| Metric | A numeric measurement over time |
+| Telemetry | Traces, logs, and metrics together |
+| Normalization | Converting different formats into one common structure |
+| Correlation | Finding events that are related |
+| Topology | The graph of services and their dependencies |
+| Anomaly | Behaviour that deviates significantly from a baseline |
+| RCA | Root cause analysis |
+| Candidate | A possible root cause that still needs verification |
+| Evidence confidence | Strength of available evidence, not a probability |
+| Graph RAG | Retrieval of graph-based context to support explanations |
+| Blast radius | Services that are affected or may be affected |
+| Remediation | An action intended to resolve a problem |
+| Rollback | Reversing a remediation action |
+| Fail closed | Denying an operation when trust cannot be established |
+
+---
+
+## Frequently Asked Questions
+
+**Does a high ranking score mean the root cause is confirmed?**
+No. Ranking scores are heuristic and are not calibrated probabilities.
+
+**What is the difference between ranking score and evidence confidence?**
+The ranking score orders candidates. Evidence confidence describes how strong and complete the supporting evidence is.
+
+**What does `INSUFFICIENT_EVIDENCE` mean?**
+The investigation did not find enough explicit fault-related evidence to propose a candidate. It is a valid outcome.
+
+**Does a `COMPLETED` job mean the problem is solved?**
+No. It means the investigation workflow finished.
+
+**Can two services be linked just because they logged at the same time?**
+Not in the topology. A dependency requires structural trace and span evidence.
+
+**Can an authenticated user run remediation?**
+Only if the backend allowlist and required permission checks pass.
+
+**Is real infrastructure healing implemented?**
+The document records simulation-oriented handlers. Real service-specific recovery integrations are a separate, future step.
+
+---
+
+## Component Reference Guide
+
+This guide is a study and review aid. Checklists and scenarios are suggested review points, not recorded test results.
+
+### Ingestion
+
+**Purpose:** Accept telemetry safely.
+
+| Item | Description |
+|---|---|
+| Input | Trace, log, and metric requests |
+| Output | Stored `TelemetryEvent` records |
+
+**Review checklist**
+
+- [ ] Required fields are validated
+- [ ] Whitespace-only values are rejected
+- [ ] Failed writes are rolled back
+- [ ] Internal database details are not exposed
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| Invalid payload | Return `422` |
+| Database unavailable | Roll back and return `500` |
+| Unknown extra attributes | Keep them in flexible attributes where the schema allows |
+
+**Review questions**
+
+1. Which fields are mandatory for each signal?
+2. How is a failed write reported to the client?
+
+### Normalization
+
+**Purpose:** Give all signals one common shape.
+
+| Item | Description |
+|---|---|
+| Input | `TelemetryEvent` |
+| Output | `NormalizedTelemetry` |
+
+**Review checklist**
+
+- [ ] Correct normalizer is selected
+- [ ] Wrong event type is rejected
+- [ ] Missing attributes are handled safely
+- [ ] Zero and negative metric values are preserved
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| Unsupported event type | Raise a clear error |
+| `attributes` is missing | Use an empty dictionary |
+| Optional ID missing | Leave it as `None` |
+
+**Review questions**
+
+1. Why is one schema preferred over three?
+2. Where should a new signal type be registered?
+
+### Correlation
+
+**Purpose:** Find events that probably belong together.
+
+| Item | Description |
+|---|---|
+| Input | List of `NormalizedTelemetry` |
+| Output | List of `CorrelationResult` |
+
+**Review checklist**
+
+- [ ] Trace ID matches are `STRONG`
+- [ ] Trace and span matches are `VERY_STRONG`
+- [ ] The time window is respected
+- [ ] Input events are not modified
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| No shared identifiers | Apply only the service and time rule |
+| Different services and no shared trace | Do not correlate |
+| Many events in one window | Expect many pairs and interpret them carefully |
+
+**Review questions**
+
+1. Why does `event_id` never create a correlation?
+2. What can a time-based match not prove?
+
+### Topology
+
+**Purpose:** Describe how services depend on each other.
+
+| Item | Description |
+|---|---|
+| Input | Normalized trace telemetry |
+| Output | `TopologyResponse` |
+
+**Review checklist**
+
+- [ ] Nodes are not duplicated
+- [ ] Edges are not duplicated
+- [ ] Self-dependencies are rejected
+- [ ] Edges need parent and child span evidence
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| Parent span missing | Do not invent an edge |
+| Neo4j unavailable | Report topology as unavailable |
+| Service seen only in metrics | Do not assume any dependency |
+
+**Review questions**
+
+1. What does the arrow direction mean?
+2. Why is time proximity not enough?
+
+### Anomaly Detection
+
+**Purpose:** Flag behaviour that deviates from a baseline.
+
+| Item | Description |
+|---|---|
+| Input | Observed and expected values |
+| Output | `Anomaly` with severity |
+
+**Review checklist**
+
+- [ ] Invalid baselines are rejected
+- [ ] Severity thresholds are applied consistently
+- [ ] Descriptions are readable
+- [ ] Units are consistent
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| Zero expected value | Reject the relative calculation |
+| Error rate outside 0 to 100 | Reject the value |
+| Small deviation | Treat as normal |
+
+**Review questions**
+
+1. How is error-rate deviation different from latency deviation?
+2. How would a poor baseline affect results?
+
+### RCA and Explanations
+
+**Purpose:** Propose and explain possible causes.
+
+| Item | Description |
+|---|---|
+| Input | Incident window, telemetry, topology |
+| Output | Ranked candidates, confidence, limitations |
+
+**Review checklist**
+
+- [ ] Evidence retrieval is bounded
+- [ ] Missing sources are reported
+- [ ] Evidence IDs resolve or are listed as unresolved
+- [ ] Candidates are labelled as hypotheses
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| No telemetry | Report evidence status `NONE` |
+| Telemetry without fault evidence | Report `INSUFFICIENT_EVIDENCE` |
+| Topology unavailable | Continue with telemetry and state the limitation |
+
+**Review questions**
+
+1. Why can a lower-ranked candidate have higher confidence?
+2. What would be needed to confirm a hypothesis?
+
+### Dashboard
+
+**Purpose:** Present data and results clearly.
+
+| Item | Description |
+|---|---|
+| Input | FastAPI responses |
+| Output | Interactive pages |
+
+**Review checklist**
+
+- [ ] Frontend never reads databases directly
+- [ ] Responses are validated at runtime
+- [ ] Loading, empty, and error states exist
+- [ ] Unavailable values are not shown as zero
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| API error | Show an explicit error state |
+| No candidates | Show the no-candidates state |
+| Polling page closed | Cancel requests and timers |
+
+**Review questions**
+
+1. Why is sequential polling safer than a fixed interval?
+2. How does the UI separate empty results from failures?
+
+### Remediation Security
+
+**Purpose:** Make sure actions are authorized.
+
+| Item | Description |
+|---|---|
+| Input | Bearer token and request |
+| Output | Permitted or denied operation |
+
+**Review checklist**
+
+- [ ] Token signature and claims are verified
+- [ ] Operator allowlist is applied
+- [ ] Permissions come from backend policy
+- [ ] Approval and execution stay separate
+
+**Failure scenarios to consider**
+
+| Scenario | Expected handling |
+|---|---|
+| Missing or expired token | Return `401` |
+| Not allowlisted | Return `403` |
+| JWKS unavailable | Return `503` and fail closed |
+
+**Review questions**
+
+1. Why is client-supplied permission data ignored?
+2. What are the limits of a single-operator model?
